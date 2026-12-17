@@ -1,0 +1,7 @@
+{
+  "name": "windpipe",
+  "private": true,
+  "description": "Singing vocal-tract synth: type lyrics, set each word's pitch, perform with Z (next word) and X (vibrato)",
+  "scripts": { "test": "node tests/run-all.js", "dict": "node tools/build-dict.js" },
+  "devDependencies": { "playwright": "^1.47.0" }
+}

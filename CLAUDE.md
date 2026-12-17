@@ -1,0 +1,138 @@
+# Windpipe — handoff notes
+
+A singing vocal-tract synthesizer that runs in the browser. Inspired by a video of someone performing
+sung lyrics live through a vocal-tract plugin (a glowing wireframe head with the tongue and throat moving,
+a scope, knobs, a hardware controller). Our version swaps the keyboard/controller for two keys:
+
+- You type the lyrics. Each **word becomes one step**.
+- You set each word's **pitch ahead of time** (a note like `A3`, chosen per word).
+- Performing: **Z** sings the next word, **X** adds vibrato.
+
+Personal project for Steve (the owner), never sold: free, no accounts, no ads, nothing online. Steve works
+for a guitar pedal company and builds a lot of audio tools, so the sound matters more than anything else.
+
+## The experience
+1. **Write**: type or paste lyrics into the lyric box. They split into word chips in order (punctuation
+   kept for display, ignored for sound; a line break or `/` is a phrase break).
+2. **Tune**: each chip shows its word, its phonemes (editable) and its note. Set notes by typing (`C4`,
+   `F#3`, `Bb2`), clicking a small piano strip, or arrow keys on the selected chip (up/down = semitone,
+   shift = octave). "Fill" sets every following word to the same note. Optional per word: glide-in time,
+   length hint, vibrato on/off by default, accent (louder onset).
+3. **Perform**: press **Z** and the next word starts: its onset consonants, then the vowel at the word's
+   pitch. **Holding Z sustains the vowel**; **releasing Z finishes the word** (coda consonants, then the
+   tract relaxes). Pressing Z again moves to the next word. If Z is pressed while a word is still sounding,
+   that word ends quickly and the next one starts, gliding from the old pitch to the new one.
+   **Hold X** for vibrato: it eases in over ~150 ms and eases out on release (rate and depth on knobs).
+   Other keys: **Backspace** = step back one word (no sound), **Home** = back to the first word,
+   **Esc** = stop/silence. All rebindable. The current word is highlighted; the next one is shown large so
+   you can read ahead while performing.
+4. **Preview**: a Play button sings the whole song by itself (each word for its length hint at a set tempo)
+   so you can check notes before performing.
+
+Songs save to the browser automatically and export/import as `.json` files.
+
+## The look
+Dark studio-plugin look, original design (do not copy any existing plugin's UI):
+- Centre-left: **wireframe head cross-section** in thin cyan lines on near-black. The vocal tract inside
+  glows warm amber where the air is, and the tongue, lips, velum and constriction move in real time with
+  the sound (drawn from the actual tract diameters, not a canned animation).
+- Right: **oscilloscope** of the output, a small **spectrum with formant markers**, and a pitch readout
+  (note name + cents).
+- Bottom: row of **round knobs** with coloured value arcs (Tenseness, Breath, Tract size, Vibrato rate,
+  Vibrato depth, Glide, Volume, Room), and a **piano strip** that lights the current note.
+- Top or lower panel: the lyric/word chips editor.
+- Canvas 2D is fine for all of it (WebGL not needed). 60 fps, crisp on high-DPI screens.
+
+## Stack and hard rules
+- Plain classic scripts, global namespace `WP`, **no modules, no bundler, no framework, no CDN**.
+  `index.html` must run by double-clicking it (`file://`).
+- Audio is **Web Audio with an AudioWorklet**. Chrome will not `addModule()` a worklet from a `file://`
+  path, so the worklet source is built as a string and loaded from a **Blob URL**. The DSP lives in plain
+  functions (`WP.dsp.*`) written once and used both inside the worklet and in the offline renderer for
+  tests, so what the tests measure is exactly what you hear.
+- Never `fetch()` anything at runtime. Data files (the pronunciation dictionary) are generated into
+  `js/gen/*.js` by tools in `tools/` and committed, so the app works without running anything.
+- Deterministic: the synth takes all randomness (breath noise, jitter) from a seeded RNG (`WP.rand`);
+  given the same song, settings and key timings it renders the same samples. Tests rely on this.
+- Original code. Pink Trombone (Neil Thapen) is the classic reference for this kind of synth; studying
+  its approach is fine, but if any of its code is ported, check its licence first and credit it in README.
+- Low latency matters: Z to sound in under ~20 ms of DSP-side delay (render quantum 128 samples, no big
+  buffers, events sent to the worklet with sample-accurate timestamps).
+
+## How the voice works (target design; dev-voice owns the details)
+- **Glottis**: LF-style glottal pulse with pitch, tenseness (breathy to pressed), aspiration noise, small
+  natural jitter/shimmer, smooth pitch glides, vibrato as a sine plus slight randomness.
+- **Tract**: ~44-segment waveguide (Kelly-Lochbaum) from glottis to lips, with a **nasal branch** at the
+  velum, reflection at the lips, losses, and **turbulence noise** injected at constrictions (fricatives:
+  s, sh, f, th, h) and **bursts** for plosives (p, t, k, b, d, g).
+- **Articulators**: the tract shape comes from a small set of controls: tongue position and height,
+  lip opening/rounding, tip/blade constrictions (place and amount), velum open, voicing on/off, plus
+  tract size. Phonemes are targets for these controls; the synth moves between targets smoothly with
+  per-articulator speeds so speech is not robotic.
+- Sample rate: run at the context rate (44.1/48 kHz); the waveguide may oversample internally.
+- Output: soft limiter, optional small room reverb, no clipping, no clicks on start/stop/retrigger.
+
+## Words to sound (dev-speech owns)
+- Lyrics -> words -> **phonemes** (ARPAbet) using the **CMU Pronouncing Dictionary** packed into
+  `js/gen/dict.js` by `tools/build-dict.js` (keep its licence notice; pack the common words to keep the
+  file reasonable, e.g. the 30–50k most frequent, plus a letter-to-sound fallback for anything missing).
+  Users can override any word's phonemes in its chip.
+- A word plays in three parts: **onset** (consonants before the first vowel), **nucleus** (the vowel,
+  sustained while Z is held; diphthongs move through their second target over the hold), **coda**
+  (consonants after the vowel, played on release). Multi-syllable words: syllables before the last
+  stressed vowel play through quickly at the word's pitch, then the main vowel is the one held (later:
+  per-syllable notes, see roadmap).
+- Each phoneme maps to articulator targets, voicing, noise amount and a typical duration.
+
+## Architecture (planned; builders keep this up to date)
+```
+index.html            layout + script tags in load order
+css/app.css
+js/core.js            WP namespace, seeded RNG, settings, key input + rebinding, WP.debug hooks, ?test=1
+js/voice/             dsp.js (glottis, tract, nose, noise, limiter; pure functions), worklet.js (builds the
+                      worklet source string -> Blob URL), engine.js (AudioContext, sends events, meters),
+                      offline.js (renders a song + key script to samples for tests and Export WAV)
+js/speech/            text -> words -> phonemes (dict + fallback), phoneme table -> articulator targets,
+                      syllable split, word plan (onset/nucleus/coda with timings)
+js/perform/           song model (words, notes, options), performer (Z/X/Backspace/Home/Esc -> voice
+                      events), preview player, save/load/export/import
+js/ui/                head cross-section, scope, spectrum, knobs, piano strip, lyric/word chips editor
+js/gen/dict.js        GENERATED by tools/build-dict.js; never edit by hand
+tools/                build-dict.js, phoneme/formant check tools
+tests/                Playwright tests (see tests/README.md)
+```
+Test hooks (`WP.debug`): `seed(n)`, `key(name, down)` (simulate Z/X/etc. at the current time),
+`render(song, script)` (offline: `script` is a list of `{t, key, down}`; returns `{samples, rate, f0[],
+rms[], formants[]}`), `state()` (song position, current word/phoneme, pitch, articulators as JSON) and
+`shot()` (screenshot data URL). `?test=1` starts with audio unstarted and a fixed seed.
+
+## Working with agents
+Specialist builders in `.claude/agents` own areas and edit only their own files:
+- **dev-voice**: `js/voice/` (DSP, worklet, audio engine, offline renderer, WAV export)
+- **dev-speech**: `js/speech/`, `js/gen/`, `tools/` (dictionary, phonemes, articulator targets, word plans)
+- **dev-perform**: `js/core.js`, `js/perform/` (song model, Z/X performance, preview, saving, debug hooks)
+- **dev-ui**: `js/ui/`, `index.html`, `css/` (head view, scope, knobs, piano, word editor, layout)
+
+`/build <request>` makes the main session the orchestrator: plan by area, brief the builders
+(parallel when independent, never two on one file), integrate, run the tests, listen through
+measurements and look at screenshots, run the matching reviewers for bigger changes, commit. Reviewers
+(`review-*`) only report; `/review` runs them all. Shared contracts are written below under "Contracts" as
+they are agreed; change a contract only through the orchestrator.
+
+## Contracts
+(Filled in by the first build: articulator control set and ranges, phoneme table shape, word plan shape,
+voice event messages to the worklet, song JSON format, settings keys, debug hook return shapes.)
+
+## Testing
+`npm install` once, then `node tests/run-all.js`. All must pass before committing. Sound is checked by
+numbers from offline renders: pitch within ±10 cents of the word's note after the glide, vowel formants
+F1/F2 in the right regions for /a/ /i/ /u/, no NaN, no clicks (sample-to-sample jumps) on start, retrigger
+and stop, vibrato adds the set depth, Z/X timings land where scripted. Every visible feature gets a
+screenshot check. Also export a few WAVs to a temp folder so a person can listen.
+
+## Roadmap
+1. NEXT: first playable version (see `.claude/next-build.md`).
+2. Per-syllable notes (melisma: hold one syllable across several notes with a third key), timing record and
+   playback of a performance, Export WAV of a performance.
+3. Web MIDI input (play notes from a controller, knobs mapped to the on-screen knobs), more voices/presets
+   (child, deep, robot, whisper), harmony (a second voice a set interval away).
