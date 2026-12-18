@@ -210,6 +210,12 @@ marks the preview's own keys). `WP.song.changed()` after editing a song in place
 It turns keys into voice events through a sink (`WP.voice.send` live, an array offline). `WP.preview.play()/
 stop()`. Storage `WP.storage.save/load/exportJson/importJson`.
 
+### Sample songs (dev-perform `js/perform/samples.js`; menu by dev-ui)
+`WP.song.SAMPLES` = `[{id, title, credit, make()}]` where `make()` returns a fresh, validated song object.
+`WP.song.sample(id)` -> fresh song or null. The starter song is also listed (id `starter`). Loading a sample
+replaces the current song (the UI asks first if the current song has unsaved edits since load, or simply
+relies on autosave + Export; dev-ui decides) and applies the sample's settings.
+
 ### Song JSON
 `{version:1, title, tempo, settings:{...overrides}, words:[{text, ph:null|'HH AH0 L OW1', note:'A3',
 glide:null|ms, len:1 (beats, preview), vib:false, accent:false, brk:false}]}`.
