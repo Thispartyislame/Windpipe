@@ -177,6 +177,9 @@ applies each at its exact frame):
 - `{t, type:'vib', on}` vibrato on/off (eased ~150 ms); rate/depth from settings.
 - `{t, type:'set', key, value}` any setting from the list above that affects sound.
 - `{t, type:'stop'}` fast fade (~15 ms) to silence, articulators to neutral.
+- `{t, type:'cancel', from}` drop every queued (not yet applied) event whose frame is >= `from`. Lets the
+  performer send future events (fades, delayed vibrato) to the worklet straight away and take them back
+  when the player does something new, instead of holding them on the main thread.
 Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `now()` -> current frame,
 `rate`, `send(ev)` (fills `t` with now + small lookahead if missing), `onMeter(fn)`. Meters ~60/s:
 `{diam: Float32Array(44) tract diameters glottis->lips, nose: Float32Array, velum, f0, rms, scope:
