@@ -103,12 +103,28 @@
       v = Number(v);
       return isFinite(v) ? WP.clamp(v, spec.min, spec.max) : undefined;
     }
-    if (k === 'loop') return !!v;
+    if (k === 'loop') {
+      if (typeof v === 'string') v = v.trim().toLowerCase();
+      if (v === true || v === 1 || v === 'true' || v === '1' || v === 'on' || v === 'yes') return true;
+      if (v === false || v === 0 || v === 'false' || v === '0' || v === 'off' || v === 'no' || v == null || v === '') return false;
+      return undefined;
+    }
     if (k === 'keys') {
       if (!v || typeof v !== 'object') return undefined;
-      var keys = Object.assign({}, WP.DEFAULT_KEYS);
-      WP.KEY_ACTIONS.forEach(function (a) { if (typeof v[a] === 'string' && v[a]) keys[a] = v[a]; });
-      return keys;
+      // Each action gets its saved code if it is a usable string not already taken by an earlier action;
+      // otherwise its default. If a default then collides with a saved code, fall back to all defaults.
+      var keys = {}, used = {};
+      WP.KEY_ACTIONS.forEach(function (a) {
+        var c = v[a];
+        if (typeof c === 'string' && /^[A-Za-z][A-Za-z0-9]*$/.test(c) && !used[c]) { keys[a] = c; used[c] = a; }
+      });
+      var clash = false;
+      WP.KEY_ACTIONS.forEach(function (a) {
+        if (keys[a]) return;
+        var d = WP.DEFAULT_KEYS[a];
+        if (used[d]) clash = true; else { keys[a] = d; used[d] = a; }
+      });
+      return clash ? Object.assign({}, WP.DEFAULT_KEYS) : keys;
     }
     return undefined;
   };
@@ -160,8 +176,11 @@
   WP.midiToHz = function (midi) { return 440 * Math.pow(2, (midi - 69) / 12); };
   WP.hzToMidi = function (hz) { return 69 + 12 * Math.log(hz / 440) / Math.LN2; };
   WP.noteToHz = function (note) { var m = WP.noteToMidi(note); return m == null ? null : WP.midiToHz(m); };
-  // Normalises a note string ('bb2' -> 'A#2'); null if invalid.
-  WP.normNote = function (note) { var m = WP.noteToMidi(note); return m == null ? null : WP.midiToNote(m); };
+  // Singable range for a word's note: C1 (24) .. C6 (84).
+  WP.NOTE_MIN = 24; WP.NOTE_MAX = 84;
+  WP.noteInRange = function (note) { var m = WP.noteToMidi(note); return m != null && m >= WP.NOTE_MIN && m <= WP.NOTE_MAX; };
+  // Normalises a word note ('bb2' -> 'A#2'); null if invalid or outside the singable range.
+  WP.normNote = function (note) { return WP.noteInRange(note) ? WP.midiToNote(WP.noteToMidi(note)) : null; };
   // {note:'A3', cents:+4} for a frequency.
   WP.hzToNote = function (hz) {
     if (!(hz > 0)) return null;
@@ -222,8 +241,10 @@
   function forward(kind, code, ev) {
     var P = WP.perform; if (!P) return;
     var go = function () {
-      if (ev) P.lastKeyStamp = ev.timeStamp; // for latency stats (performance.now() timebase)
-      if (kind === 'down') P.keyDown(code); else P.keyUp(code);
+      // Latency stats (performance.now() timebase): the performer measures its first send for this key.
+      P.lastKeyStamp = ev ? ev.timeStamp : null;
+      try { if (kind === 'down') P.keyDown(code); else P.keyUp(code); }
+      finally { P.lastKeyStamp = null; }
     };
     var V = WP.voice;
     if (!startChain && V && !V.started && typeof V.start === 'function' && kind === 'down' && !WP.test) {

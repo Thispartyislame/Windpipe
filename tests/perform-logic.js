@@ -19,7 +19,7 @@ function makeEnv(store, search) {
     console: { error: (...a) => { throw new Error('console.error: ' + a.join(' ')); }, log: console.log },
     performance: { now: () => win.__now },
     __now: 1000,
-    setTimeout: (f) => 0, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {},
+    setTimeout: (f) => 0, clearTimeout: () => {}, setInterval: (f) => { win.__iv = f; return 1; }, clearInterval: () => { win.__iv = null; },
     addEventListener: (n, f) => { (listeners[n] = listeners[n] || []).push(f); },
     document: { addEventListener: () => {}, body: {}, hidden: false },
     Promise, JSON, Math, Object, Array, Number, String, Int32Array, Float32Array, Infinity, isFinite, Date
@@ -40,7 +40,7 @@ const STUB = `
     phonemes:function(w){return w.toUpperCase();},
     plan:function(text, ph){
       // 'sat' -> onset S, nucleus AA, coda T ; 'my' -> M + AY(diph) ; 'ah' -> AA ; 'man' -> M AA N
-      var P={sat:[['S'],'AA',['T']], my:[['M'],'AY',[]], ah:[[],'AA',[]], man:[['M'],'AA',['N']], sad:[['S'],'AA',['D']]}[text]||[[],'AA',[]];
+      var P={sat:[['S'],'AA',['T']], my:[['M'],'AY',[]], ah:[[],'AA',[]], man:[['M'],'AA',['N']], sad:[['S'],'AA',['D']], hold:[['M'],'AA',['N','D']]}[text]||[[],'AA',[]];
       return {text:text, ph:ph||text.toUpperCase(),
         onset:P[0].map(function(p){return seg(p,{fric:p==='S'?1:0, voice:p==='S'?0:1},80);}),
         nucleus:{seg:seg(P[1],{tongueY:.9},150), seg2:P[1]==='AY'?seg('IY',{tongueX:.9,tongueY:.1},100):null},
@@ -153,7 +153,8 @@ module.exports = async function () {
   // Z during coda (legato): second Z before the first word's fade
   evs = offline(WP, song, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.3, key: 'KeyZ', down: false }, { t: 0.32, key: 'KeyZ', down: true }, { t: 0.6, key: 'KeyZ', down: false }]);
   s = brief(evs).join(' ');
-  check(s === '0:pitch=220/0 0:gain=1 0:seq[S,AA] 300:seq[T,] 320:gain=1 320:pitch=262/60 320:seq[M,AY] 600:vib=1 600:seq[IY,IY,] 710:gain=0',
+  // the unplayed part of the released word's coda (T, 20 ms in) is squeezed in front of the next word
+  check(s === '0:pitch=220/0 0:gain=1 0:seq[S,AA] 300:seq[T,] 320:gain=1 320:seq[T,M,AY] 370:pitch=262/60 600:vib=1 600:seq[IY,IY,] 710:gain=0',
     'legato during coda: ' + s);
   // Z pressed again while still held (missed keyup): quick coda squeezed, glide to the new pitch after it
   ({ win } = load({})); WP = win.WP;
@@ -161,12 +162,12 @@ module.exports = async function () {
   var out = []; P.setSong(WP.song.validate(song).song, { silent: true });
   P.keyDown('KeyZ', 0); P.keyDown('KeyZ', 500);
   s = brief(out).join(' ');
-  check(s === '0:pitch=220/0 0:gain=1 0:seq[S,AA] 500:gain=1 560:pitch=262/60 500:seq[T,M,AY]', 'Z while held: ' + s);
+  check(s === '0:pitch=220/0 0:gain=1 0:seq[S,AA] 500:gain=1 560:pitch=262/60 500:seq[T,M,AY] 780:vib=1', 'Z while held (auto-vib sent ahead with its real frame): ' + s);
   // X before Z, X across words, auto vib suppressed when X held, X up keeps word vib
   evs = offline(WP, song, [{ t: 0, key: 'KeyX', down: true }, { t: 0.1, key: 'KeyZ', down: true }, { t: 0.4, key: 'KeyZ', down: false },
     { t: 0.5, key: 'KeyZ', down: true }, { t: 0.9, key: 'KeyX', down: false }, { t: 1.2, key: 'KeyZ', down: false }]);
   s = brief(evs).join(' ');
-  check(s === '0:vib=1 100:pitch=220/0 100:gain=1 100:seq[S,AA] 400:seq[T,] 500:gain=1 500:pitch=262/60 500:seq[M,AY] 1200:seq[IY,IY,] 1310:gain=0',
+  check(s === '0:vib=1 100:pitch=220/0 100:gain=1 100:seq[S,AA] 400:seq[T,] 500:gain=1 500:pitch=262/60 500:seq[M,AY] 780:vib=1 1200:seq[IY,IY,] 1310:gain=0',
     'X before Z / across words: ' + s);
   // X up during a non-vib word turns it off
   evs = offline(WP, song, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.1, key: 'KeyX', down: true }, { t: 0.3, key: 'KeyX', down: false }, { t: 0.5, key: 'KeyZ', down: false }]);
@@ -180,9 +181,9 @@ module.exports = async function () {
     { t: 1.4, key: 'Home', down: true }, { t: 1.5, key: 'KeyZ', down: true }]);
   s = brief(evs).join(' ');
   // words: sat(0) my(150) [back] my(300) ah(450, accent, glide 100) [esc 500] man(1000) [end: 1200 ignored] [home] sat(1500)
-  const starts = evs.filter(e => e.type === 'seq' && e.segs[0].ph !== 'T' && e.segs.length > 1 && e.segs[e.segs.length - 1].ph !== '').map(e => e.t + ':' + e.segs.map(x => x.ph).join(','));
-  check(starts.join(' ') === '0:S,AA 150:M,AY 300:M,AY 1000:M,AA 1500:S,AA', 'word starts: ' + starts.join(' ') + ' | ' + s);
-  check(s.includes('310:gain=0 311:gain=1') || s.includes('311:gain=1'), 'already-sent fade overridden: ' + s);
+  const starts = evs.filter(e => e.type === 'seq' && e.segs.length > 1 && e.segs[e.segs.length - 1].ph !== '').map(e => e.t + ':' + e.segs.map(x => x.ph).join(','));
+  check(starts.join(' ') === '0:S,AA 150:T,M,AY 300:M,AY 1000:M,AA 1500:S,AA', 'word starts: ' + starts.join(' ') + ' | ' + s);
+  check(!/:gain=0/.test(s.split(' 1000:')[0]), 'fades taken back by cancel: ' + s);
   check(s.includes('450:seq[AA]') && s.includes('450:accent') && s.includes('450:pitch=330/100'), 'accent/glide: ' + s);
   check(s.includes('500:stop') && !/5[0-9][0-9]:gain=0/.test(s.replace('500:stop', '')), 'esc stops, no stale fade: ' + s);
   check(!s.includes('1200:'), 'end of song ignores Z: ' + s);
@@ -194,6 +195,94 @@ module.exports = async function () {
   const e1 = JSON.stringify(offline(WP, song, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.5, key: 'KeyZ', down: false }]));
   const e2 = JSON.stringify(offline(WP, song, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.5, key: 'KeyZ', down: false }]));
   check(e1 === e2, 'deterministic events');
+
+  // ---- bug class: quick re-tap after release keeps the unplayed coda (squeezed) ----
+  const song2 = { words: [{ text: 'hold', note: 'A3' }, { text: 'sat', note: 'C4', vib: true }, { text: 'ah', note: 'E4' }] };
+  evs = offline(WP, song2, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.3, key: 'KeyZ', down: false }, { t: 0.33, key: 'KeyZ', down: true }, { t: 0.6, key: 'KeyZ', down: false }]);
+  let st2seq = evs.filter(e => e.type === 'seq' && e.t === 330)[0];
+  check(st2seq && st2seq.segs.map(x => x.ph).join(',') === 'N,D,S,AA' && st2seq.segs[0].dur + st2seq.segs[1].dur <= 61, 're-tap keeps coda N,D: ' + JSON.stringify(st2seq && st2seq.segs.map(x => x.ph + ':' + x.dur)));
+  check(!evs.some(e => e.type === 'gain' && e.value === 0 && e.t < 600), 're-tap: old fade cancelled: ' + brief(evs).join(' '));
+  evs = offline(WP, song2, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.3, key: 'KeyZ', down: false }, { t: 0.45, key: 'KeyZ', down: true }]);
+  st2seq = evs.filter(e => e.type === 'seq' && e.t === 450)[0];
+  check(st2seq && st2seq.segs.map(x => x.ph).join(',') === 'S,AA', 'coda already played: no repeat: ' + JSON.stringify(st2seq && st2seq.segs.map(x => x.ph)));
+  // ---- bug class: a short X tap keeps the word's own auto-vibrato ----
+  evs = offline(WP, song2, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.1, key: 'KeyZ', down: true }, { t: 0.15, key: 'KeyX', down: true }, { t: 0.2, key: 'KeyX', down: false }, { t: 1.0, key: 'KeyZ', down: false }]);
+  s = brief(evs).filter(x => /vib/.test(x)).join(' ');
+  check(s === '150:vib=1 200:vib=0 380:vib=1', 'X tap before auto-vib: ' + s);
+  evs = offline(WP, song2, [{ t: 0, key: 'KeyZ', down: true }, { t: 0.1, key: 'KeyZ', down: true }, { t: 0.5, key: 'KeyX', down: true }, { t: 0.6, key: 'KeyX', down: false }, { t: 1.0, key: 'KeyZ', down: false }]);
+  s = brief(evs).filter(x => /vib/.test(x)).join(' ');
+  check(s === '380:vib=1', 'X tap after auto-vib keeps it: ' + s);
+  // ---- bug class: future events go out at once with their real frame; a new key sends cancel first ----
+  {
+    const outL = [];
+    const PL = WP.makePerformer({ sink: e => outL.push(e), now: () => 0, rate: () => 1000, emit: false });
+    PL.setSong(WP.song.validate(song2).song, { silent: true });
+    PL.keyDown('KeyZ', 0); PL.keyUp('KeyZ', 300);
+    const fade = outL.filter(e => e.type === 'gain' && e.value === 0)[0];
+    check(fade && fade.t === 300 + 140 + 60, 'fade sent at once with its own frame: ' + JSON.stringify(fade));
+    check(PL.pending(300).length === 1 && PL.state(300).pending === 1, 'pending fade');
+    PL.keyDown('KeyZ', 330);
+    const ci = outL.findIndex(e => e.type === 'cancel');
+    check(ci > 0 && outL[ci].from === 331 && outL[ci].t === 330 && outL.slice(ci + 1).every(e => e.t >= 330), 'cancel before the new word: ' + JSON.stringify(outL[ci]));
+    const nC = outL.filter(e => e.type === 'cancel').length;
+    PL.keyDown('KeyX', 340); PL.keyUp('KeyX', 350);
+    check(outL.filter(e => e.type === 'cancel').length === nC, 'X does not cancel');
+    PL.keyDown('Escape', 360);
+    check(outL[outL.length - 2].type === 'cancel' && outL[outL.length - 1].type === 'stop' && outL[outL.length - 1].t === 360, 'Esc cancels then stops: ' + JSON.stringify(outL.slice(-3)));
+  }
+  // ---- nit: Backspace while a word is held keeps the sounding word highlighted ----
+  {
+    const PL = WP.makePerformer({ sink: () => {}, now: () => 0, rate: () => 1000, emit: false });
+    PL.setSong(WP.song.validate(song2).song, { silent: true });
+    PL.keyDown('KeyZ', 0); PL.keyUp('KeyZ', 100); PL.keyDown('KeyZ', 200);
+    PL.keyDown('Backspace', 250);
+    let st = PL.state(260);
+    check(st.current === 1 && st.index === 1 && st.word === 'sat' && st.phase === 'hold', 'backspace while held: ' + JSON.stringify([st.current, st.index, st.word]));
+    PL.keyDown('Backspace', 270); st = PL.state(280);
+    check(st.current === 1 && st.index === 0, 'backspace twice while held moves only next: ' + JSON.stringify([st.current, st.index]));
+    PL.keyUp('KeyZ', 300); PL.keyDown('KeyZ', 400);
+    check(PL.state(410).word === 'hold', 'next Z sings the word stepped back to');
+  }
+  // ---- bug class: player keys stop the preview first ----
+  {
+    const sw = []; WP.on('word', e => sw.push(e.index));
+    WP.perform.setSong(WP.song.validate(song2).song);
+    WP.perform.keyDown('Escape'); WP.perform.keyDown('Home');
+    await WP.preview.play();
+    check(WP.preview.playing() && typeof win.__iv === 'function', 'preview playing');
+    win.__now += 700; win.__iv(); // preview reaches word 1
+    check(WP.perform.current >= 0, 'preview is singing: ' + WP.perform.current);
+    WP.perform.keyDown('KeyZ');
+    check(!WP.preview.playing() && WP.perform.current === 0 && WP.perform.index === 1 && WP.perform.state().phase === 'hold', 'Z during preview stops it and sings word 0: ' + JSON.stringify(WP.perform.state()));
+    WP.perform.keyUp('KeyZ');
+    for (const k of ['Backspace', 'Home', 'Escape']) {
+      await WP.preview.play(); win.__now += 700; win.__iv();
+      WP.perform.keyDown(k);
+      check(!WP.preview.playing(), k + ' stops the preview');
+    }
+    await WP.preview.play(); win.__now += 700; win.__iv();
+    WP.perform.keyDown('KeyX'); check(WP.preview.playing(), 'X does not stop the preview'); WP.perform.keyUp('KeyX');
+    WP.preview.stop(); WP.perform.keyDown('Escape');
+    win.__now += 1000;
+  }
+  // ---- latency stats measure the key's own send ----
+  WP.perform.stats.keyToSendMs = null;
+  WP.forwardKey('down', 'Backspace', { timeStamp: win.__now - 3 });
+  check(WP.perform.lastKeyStamp == null, 'stamp cleared after a key that sends nothing');
+  WP.perform.keyDown('KeyZ'); WP.perform.keyUp('KeyZ');
+  check(WP.perform.stats.keyToSendMs == null, 'no stale stamp measured');
+  WP.forwardKey('down', 'KeyZ', { timeStamp: win.__now - 2 });
+  check(WP.perform.stats.keyToSendMs === 2, 'keyToSendMs: ' + WP.perform.stats.keyToSendMs);
+  WP.forwardKey('up', 'KeyZ', null); WP.perform.keyDown('Escape'); WP.perform.keyDown('Home');
+
+  // ---- nits: loop parsing, duplicate keys, note range ----
+  check(WP.cleanSetting('loop', 'false') === false && WP.cleanSetting('loop', 'true') === true && WP.cleanSetting('loop', 1) === true && WP.cleanSetting('loop', 'maybe') === undefined, 'loop parse');
+  check(JSON.stringify(WP.cleanSetting('keys', { next: 'KeyQ', vib: 'KeyQ' })) === JSON.stringify(Object.assign({}, WP.DEFAULT_KEYS, { next: 'KeyQ' })), 'dup key -> default: ' + JSON.stringify(WP.cleanSetting('keys', { next: 'KeyQ', vib: 'KeyQ' })));
+  check(JSON.stringify(WP.cleanSetting('keys', { next: 5, vib: 'KeyZ' })) === JSON.stringify(WP.DEFAULT_KEYS), 'bad + clashing keys -> defaults');
+  check(WP.cleanSetting('keys', { next: 'KeyA', vib: 'KeyS', back: 'KeyD', home: 'KeyF', stop: 'KeyG' }).stop === 'KeyG', 'valid custom keys kept');
+  check(WP.normNote('C6') === 'C6' && WP.normNote('C1') === 'C1' && WP.normNote('C#6') === null && WP.normNote('B0') === null, 'note range');
+  const rng = WP.song.validate({ words: [{ text: 'a', note: 'D3' }, { text: 'b', note: 'C#9' }, { text: 'c', note: 'G-1' }] });
+  check(rng.ok && rng.song.words.map(w => w.note).join() === 'D3,D3,D3', 'out-of-range notes rejected: ' + JSON.stringify(rng.song.words));
 
   // live performer: word/perform events and state
   const seen = [];

@@ -37,6 +37,8 @@
     var text = typeof w.text === 'string' ? w.text.trim() : '';
     if (!text) return null;
     var ph = typeof w.ph === 'string' && w.ph.trim() ? w.ph.trim().toUpperCase().replace(/\s+/g, ' ') : null;
+    // Invalid notes and notes outside the singable range (WP.NOTE_MIN..MAX, C1..C6) are rejected: the word
+    // takes the previous word's note.
     var note = WP.normNote(w.note) || prevNote || DEFAULT_NOTE;
     var glide = w.glide == null || w.glide === '' ? null : num(w.glide, 0, 2000);
     var len = num(w.len, 0.125, 64); if (len == null) len = 1;

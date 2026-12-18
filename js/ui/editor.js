@@ -19,6 +19,20 @@
   }
   ed.autoPh = autoPh;
 
+  // Phoneme tokens the synth does not know (they would be skipped when singing). [] when all are fine or
+  // when speech has no checker.
+  function badPh(str) {
+    if (!str || !WP.speech || typeof WP.speech.checkPhonemes !== 'function') return [];
+    try { var r = WP.speech.checkPhonemes(str); return (r && !r.ok && r.bad) ? r.bad : []; } catch (e) { return []; }
+  }
+  ed.badPh = badPh;
+  function markPh(ph, str, normalTitle) {
+    if (normalTitle != null) ph._title = normalTitle; else normalTitle = ph._title || '';
+    var bad = badPh(str);
+    ph.classList.toggle('bad', bad.length > 0);
+    ph.title = bad.length ? 'Unknown phoneme' + (bad.length > 1 ? 's' : '') + ' (skipped when singing): ' + bad.join(', ') : normalTitle;
+  }
+
   function words() { var s = ui.song(); return (s && s.words) || []; }
 
   ed.init = function (opts) {
@@ -54,6 +68,9 @@
       } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
         ed.select(ed.selected + (e.key === 'ArrowRight' ? 1 : -1), true);
+      } else if (e.key === 'Enter' && onChip && e.shiftKey) {
+        e.preventDefault();
+        ed.startFrom(ed.selected);
       } else if (e.key === 'Enter' && onChip) {
         e.preventDefault();
         var inp = chipEls[ed.selected] && chipEls[ed.selected].querySelector('.chip-note');
@@ -93,7 +110,7 @@
   ed.nudge = function (i, semis) {
     var w = words()[i]; if (!w) return;
     var m = ui.noteToMidi(w.note); if (m == null) m = 57;
-    m = ui.clamp(m + semis, 24, 96);
+    m = ui.clamp(m + semis, ui.noteMin(), ui.noteMax());
     ed.setNote(i, ui.midiToNote(m));
   };
   ed.fill = function (i) {
@@ -104,7 +121,8 @@
     ui.commitSong(song);
   };
   ed.setPh = function (i, ph) {
-    ph = String(ph || '').trim().toUpperCase().replace(/[^A-Z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
+    // keep what was typed (upper-cased, spaces tidied) so unknown tokens stay visible and get marked
+    ph = String(ph || '').toUpperCase().replace(/[\s,]+/g, ' ').trim();
     edit(i, function (w) { w.ph = ph && ph !== autoPh(w.text) ? ph : null; });
   };
   ed.select = function (i, focus) {
@@ -133,45 +151,56 @@
     if (lyricsEl.value !== t) lyricsEl.value = t;
   };
 
+  // Rebuild every chip only when the word list itself changes (texts, phrase breaks, count). Note, phoneme
+  // and option edits update just the chips whose content changed, so editing stays fast on long songs.
+  var builtKey = null, chipSig = [];
+  function structKey(ws) {
+    var p = new Array(ws.length);
+    for (var i = 0; i < ws.length; i++) p[i] = ws[i].text + (ws[i].brk && i < ws.length - 1 ? '\n' : '');
+    return p.join('\u0001');
+  }
+  function sigOf(w) { return [w.note, w.ph, w.vib, w.accent, w.glide, w.len].join('|'); }
+
   ed.render = function () {
     var ws = words();
+    var key = structKey(ws);
+    if (key === builtKey && chipEls.length === ws.length && ws.length) {
+      for (var i = 0; i < ws.length; i++) {
+        var sg = sigOf(ws[i]);
+        if (sg !== chipSig[i]) { chipSig[i] = sg; fillChip(chipEls[i], ws[i]); }
+      }
+      return;
+    }
+    rebuild(ws, key);
+  };
+
+  function rebuild(ws, key) {
     var focusInfo = captureFocus();
     chipsEl.innerHTML = '';
-    chipEls = [];
+    chipEls = []; chipSig = []; builtKey = key;
+    ed.rebuilds = (ed.rebuilds || 0) + 1;
     if (!ws.length) { chipsEl.appendChild(ui.el('div', 'chips-empty', 'Type lyrics on the left; each word becomes a step you sing with Z.')); return; }
     if (ed.selected >= ws.length) ed.selected = ws.length - 1;
     var frag = document.createDocumentFragment();
     ws.forEach(function (w, i) {
       var c = ui.el('div', 'chip');
       c.tabIndex = 0; c.dataset.i = i; c.setAttribute('role', 'listitem');
+      c.title = 'Double-click to sing from this word';
       var word = ui.el('div', 'chip-word', w.text);
       var top = ui.el('div', 'chip-top');
       var note = ui.el('input', 'chip-note');
-      note.type = 'text'; note.value = w.note || ''; note.spellcheck = false; note.maxLength = 5;
+      note.type = 'text'; note.spellcheck = false; note.maxLength = 5;
       note.setAttribute('aria-label', 'Note for ' + w.text);
       var opt = ui.el('button', 'chip-opt', '\u22ef');
       opt.type = 'button'; opt.title = 'Word options'; opt.setAttribute('aria-label', 'Options for ' + w.text);
       top.appendChild(note); top.appendChild(opt);
       var ph = ui.el('input', 'chip-ph');
       ph.type = 'text'; ph.spellcheck = false;
-      var auto = autoPh(w.text);
-      ph.placeholder = auto || '(auto)';
-      ph.value = w.ph || '';
-      if (w.ph) ph.classList.add('custom');
-      ph.title = w.ph ? 'Custom phonemes (clear to use automatic: ' + auto + ')' : 'Phonemes (automatic). Type to override.';
       ph.setAttribute('aria-label', 'Phonemes for ' + w.text);
-      ph.size = Math.max(6, Math.min(22, (w.ph || auto || '').length + 1));
       c.appendChild(word); c.appendChild(top); c.appendChild(ph);
-      var flags = [];
-      if (w.vib) flags.push('VIB');
-      if (w.accent) flags.push('ACC');
-      if (w.glide != null) flags.push('GL');
-      if (w.len && w.len !== 1) flags.push(String(w.len) + '\u2669');
-      if (flags.length) {
-        var fl = ui.el('div', 'chip-flags');
-        flags.forEach(function (f) { fl.appendChild(ui.el('span', null, f)); });
-        c.appendChild(fl);
-      }
+      c._note = note; c._ph = ph; c._flags = null;
+      fillChip(c, w);
+      chipSig[i] = sigOf(w);
       bindChip(c, i, note, ph, opt);
       chipEls.push(c);
       frag.appendChild(c);
@@ -182,6 +211,52 @@
     ed._perfKey = null;
     ed.setPerf(ed.cursor, ed.sounding);
     restoreFocus(focusInfo);
+  }
+
+  // Put a word's note, phonemes and option flags into its chip (no new elements except the flag badges).
+  function fillChip(c, w) {
+    var note = c._note, ph = c._ph;
+    if (note.value !== (w.note || '')) note.value = w.note || '';
+    note.classList.remove('bad');
+    var auto = autoPh(w.text);
+    ph.placeholder = auto || '(auto)';
+    if (document.activeElement !== ph || w.ph) { if (ph.value !== (w.ph || '')) ph.value = w.ph || ''; }
+    ph.classList.toggle('custom', !!w.ph);
+    markPh(ph, w.ph || '', w.ph ? 'Custom phonemes (clear to use automatic: ' + auto + ')' : 'Phonemes (automatic). Type to override.');
+    ph.size = Math.max(6, Math.min(22, (w.ph || auto || '').length + 1));
+    var flags = [];
+    if (w.vib) flags.push('VIB');
+    if (w.accent) flags.push('ACC');
+    if (w.glide != null) flags.push('GL');
+    if (w.len && w.len !== 1) flags.push(String(w.len) + '\u2669');
+    if (c._flags) { c.removeChild(c._flags); c._flags = null; }
+    if (flags.length) {
+      var fl = ui.el('div', 'chip-flags');
+      flags.forEach(function (f) { fl.appendChild(ui.el('span', null, f)); });
+      c.appendChild(fl); c._flags = fl;
+    }
+  }
+
+  // Focus word i's chip (the live element, which may have been rebuilt) so Z sings again after an edit.
+  function focusChip(i) {
+    var c = chipEls[i];
+    if (c && c.isConnected) c.focus({ preventScroll: true });
+    else if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+  }
+  ed.focusChip = focusChip;
+
+  // Make word i the next one Z sings. Uses the performer's setIndex when it has one.
+  ed.startFrom = function (i) {
+    var n = words().length; if (!n) return;
+    i = ui.clamp(i | 0, 0, n - 1);
+    var P = WP.perform; if (!P) return;
+    if (typeof P.setIndex === 'function') P.setIndex(i);
+    else {
+      P.index = i;
+      if (P.phase !== 'hold') P.current = -1;
+      if (WP.emit) WP.emit('word', { index: P.current, word: null, next: i, nextWord: words()[i] || null });
+    }
+    ed.select(i, true);
   };
 
   function captureFocus() {
@@ -199,18 +274,31 @@
   }
 
   function bindChip(c, i, note, ph, opt) {
-    note.addEventListener('focus', function () { ed.select(i, false); setTimeout(function () { note.select(); }, 0); });
-    note.addEventListener('input', function () { note.classList.toggle('bad', !!note.value.trim() && ui.normNote(note.value) == null); });
+    note.addEventListener('focus', function () {
+      ed.select(i, false);
+      note.select();
+      // a mouse click's mouseup can undo the selection: select again after it, but only if nothing was typed
+      var v0 = note.value;
+      setTimeout(function () { if (document.activeElement === note && note.value === v0 && note.selectionStart === note.selectionEnd) note.select(); }, 0);
+    });
+    note.addEventListener('input', function () {
+      var v = note.value.trim(), bad = !!v && ui.normNote(v) == null;
+      note.classList.toggle('bad', bad);
+      note.title = bad ? (ui.noteToMidi(v) != null ? 'Out of range: notes go from ' + ui.midiToNote(ui.noteMin()) + ' to ' + ui.midiToNote(ui.noteMax()) : 'Not a note (try C4, F#3, Bb2)') : '';
+    });
     function commitNote() {
       var v = note.value.trim(), w = words()[i];
       if (!w) return;
-      if (!v || ui.normNote(v) == null) { note.value = w.note; note.classList.remove('bad'); return; }
+      if (!v || ui.normNote(v) == null) {
+        if (v && v !== w.note && ui.toast) ui.toast(ui.noteToMidi(v) != null ? v + ' is out of range (' + ui.midiToNote(ui.noteMin()) + ' to ' + ui.midiToNote(ui.noteMax()) + '); kept ' + w.note : '\u201c' + v + '\u201d is not a note; kept ' + w.note);
+        note.value = w.note; note.classList.remove('bad'); note.title = ''; return;
+      }
       if (ui.normNote(v) !== w.note) ed.setNote(i, v); else note.value = w.note;
     }
     note.addEventListener('change', commitNote);
     note.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitNote(); c.focus({ preventScroll: true }); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); note.value = (words()[i] || {}).note || ''; note.classList.remove('bad'); c.focus({ preventScroll: true }); }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitNote(); focusChip(i); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); note.value = (words()[i] || {}).note || ''; note.classList.remove('bad'); focusChip(i); }
       else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault(); e.stopPropagation();
         ed.nudge(i, (e.key === 'ArrowUp' ? 1 : -1) * (e.shiftKey ? 12 : 1));
@@ -221,15 +309,21 @@
       }
     });
     ph.addEventListener('focus', function () { ed.select(i, false); if (!ph.value) { ph.value = ph.placeholder === '(auto)' ? '' : ph.placeholder; ph.select(); } });
-    ph.addEventListener('blur', function () {
+    function commitPh() {
       var w = words()[i]; if (!w) return;
       var v = ph.value.trim().toUpperCase();
       if (!v || v === autoPh(w.text)) { if (w.ph) ed.setPh(i, ''); else ph.value = ''; }
       else if (v !== w.ph) ed.setPh(i, v);
-    });
+    }
+    ph.addEventListener('blur', commitPh);
+    ph.addEventListener('input', function () { markPh(ph, ph.value); });
     ph.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); c.focus({ preventScroll: true }); }
-      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ph.value = (words()[i] || {}).ph || ''; c.focus({ preventScroll: true }); }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitPh(); focusChip(i); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ph.value = (words()[i] || {}).ph || ''; focusChip(i); }
+    });
+    c.addEventListener('dblclick', function (e) {
+      if (ui.isField(e.target) || (e.target.closest && e.target.closest('button'))) return;
+      ed.startFrom(i);
     });
     opt.addEventListener('click', function (e) { e.stopPropagation(); ed.select(i, false); ed.openPopover(i, opt); });
   }
@@ -275,9 +369,11 @@
     var btns = ui.el('div', 'pbtns');
     var fb = ui.el('button', 'btn btn-small', 'Fill \u2192'); fb.type = 'button'; fb.title = 'Set every following word to ' + w.note;
     fb.addEventListener('click', function () { ed.fill(i); });
+    var sb = ui.el('button', 'btn btn-small', 'Start here'); sb.type = 'button'; sb.title = 'Make this the next word Z sings';
+    sb.addEventListener('click', function () { ed.closePopover(); ed.startFrom(i); });
     var cb = ui.el('button', 'btn btn-small', 'Close'); cb.type = 'button';
     cb.addEventListener('click', function () { ed.closePopover(); });
-    btns.appendChild(fb); btns.appendChild(cb); popEl.appendChild(btns);
+    btns.appendChild(sb); btns.appendChild(fb); btns.appendChild(cb); popEl.appendChild(btns);
     popEl.hidden = false;
     var r = anchor.getBoundingClientRect(), pw = popEl.offsetWidth, ph = popEl.offsetHeight;
     var x = Math.min(window.innerWidth - pw - 8, Math.max(8, r.left - pw / 2 + r.width / 2));

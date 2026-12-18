@@ -76,7 +76,12 @@ module.exports = async function () {
 
   // Overrides.
   const ov = S.plan('tomato', 't ah m aa1 t ow0');
-  ok(ov.ph === 'T AH1 M AA1 T OW0' && ov.nucleus.seg.ph === 'AA', 'override used, stress respected: ' + ov.ph);
+  ok(ov.ph === 'T AH0 M AA1 T OW0' && ov.nucleus.seg.ph === 'AA', 'override used, stress respected, undigited vowel unstressed: ' + ov.ph);
+  // Overrides with no stress digits: copy the word's own stress pattern, else the first vowel is held.
+  const ud = S.plan('tomato', 't ah m ey t ow');
+  ok(ud.ph === 'T AH0 M EY1 T OW2' && ud.nucleus.seg.ph === 'EY', 'undigited override takes dictionary stress: ' + ud.ph);
+  const ud2 = S.plan('zzq', 'b ey b iy');
+  ok(ud2.ph === 'B EY1 B IY0' && ud2.nucleus.seg.ph === 'EY', 'undigited override holds the first vowel: ' + ud2.ph);
   ok(S.plan('x', 'B AA1 Q9 D').ph === 'B AA1 D', 'invalid override symbols dropped');
 
   // Aspiration after voiceless stops, not after s.
@@ -86,7 +91,23 @@ module.exports = async function () {
 
   // Coarticulation: k before ee is fronted vs k before oo; s before oo is rounded.
   ok(S.plan('key').onset[0].ctrl.tongueX > S.plan('coo').onset[0].ctrl.tongueX + 0.4, 'k fronted before IY');
-  ok(S.plan('soon').onset[0].ctrl.lipRound > 0.8 && S.plan('see').onset[0].ctrl.lipRound < 0.2, 'anticipatory rounding on s');
+  // s/z keep their own spread, open lips (rounding from the vowel only leans in a little), so a rounded
+  // neighbour cannot filter the hiss away; sh keeps its own rounding.
+  for (const w of ['soon', 'sue', 'so', 'zoo']) {
+    const c = S.plan(w).onset[0].ctrl;
+    ok(c.lipOpen >= 0.8 && c.lipRound <= 0.3, w + ': s/z lips ' + c.lipOpen.toFixed(2) + '/' + c.lipRound.toFixed(2));
+  }
+  for (const w of ['bus', 'goes', 'was', 'because']) {
+    const c = S.plan(w).coda.find(s => /^(S|Z)$/.test(s.ph)).ctrl;
+    ok(c.lipOpen >= 0.8 && c.lipRound <= 0.3, w + ': coda s/z lips ' + c.lipOpen.toFixed(2) + '/' + c.lipRound.toFixed(2));
+  }
+  ok(S.plan('soon').onset[0].ctrl.lipRound > S.plan('see').onset[0].ctrl.lipRound, 'some anticipatory rounding on s');
+  // sh keeps mild rounding of its own (.3: more pulled the hiss peak down to ~2 kHz), more than s in the same context.
+  ok(S.plan('show').onset[0].ctrl.lipRound >= 0.3 && S.plan('show').onset[0].ctrl.lipRound > S.plan('so').onset[0].ctrl.lipRound, 'sh stays rounded');
+  for (const p of ['S', 'Z', 'SH', 'ZH', 'F', 'V', 'TH', 'DH']) {
+    const c = S.PHONEMES[p].ctrl;
+    ok(c.lipOpen != null && c.lipRound != null, p + ' sets its own lips');
+  }
   ok(S.plan('two').onset[0].ctrl.lipRound > 0.8 && S.plan('tea').onset[0].ctrl.lipRound < 0.2, 't rounds before UW');
   // h takes the vowel shape.
   ok(Math.abs(S.plan('he').onset[0].ctrl.tongueX - S.PHONEMES.IY.ctrl.tongueX) < 1e-9, 'h shaped like next vowel');

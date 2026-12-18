@@ -22,7 +22,9 @@
     return out;
   }
 
-  var timer = null, items = null, pos = 0, startFrame = 0, savedIndex = 0, stopping = false;
+  var timer = null, items = null, pos = 0, startFrame = 0, savedIndex = 0, stopping = false, driving = 0;
+  // Runs fn as the preview's own key presses (the performer does not treat them as the player's).
+  function drive(fn) { driving++; try { return fn(); } finally { driving--; } }
   var LOOKAHEAD_MS = 60, LEAD_MS = 80;
 
   function rate() { return (WP.voice && WP.voice.rate) || 48000; }
@@ -37,7 +39,7 @@
     while (items && pos < items.length) {
       var it = items[pos], f = startFrame + Math.round(it.t * rate());
       if (f > horizon) break;
-      if (it.down) P.keyDown(it.key, f); else P.keyUp(it.key, f);
+      drive(function () { if (it.down) P.keyDown(it.key, f); else P.keyUp(it.key, f); });
       pos++;
     }
     if (items && pos >= items.length) {
@@ -52,7 +54,7 @@
     if (timer) { clearInterval(timer); timer = null; }
     items = null;
     var P = WP.perform;
-    if (silence) { stopping = true; P.keyDown('stop'); stopping = false; }
+    if (silence) { stopping = true; drive(function () { P.keyDown('stop'); }); stopping = false; }
     P.index = savedIndex; P.current = -1;
     WP.emit('word', { index: -1, word: null, next: P.index, nextWord: (P.song && P.song.words[P.index]) || null });
     WP.emit('preview', { playing: false });
@@ -66,7 +68,7 @@
     var V = WP.voice;
     var ready = V && !V.started && typeof V.start === 'function' && !WP.test ? V.start() : Promise.resolve();
     return Promise.resolve(ready).then(function () {
-      P.keyDown('stop');
+      drive(function () { P.keyDown('stop'); });
       savedIndex = P.index;
       var from = o.from || 0;
       P.index = from;
@@ -82,11 +84,13 @@
 
   function stop() { if (items) finish(true); }
 
-  // Esc (or anything else stopping the performer) also stops the preview.
+  // Esc (or anything else stopping the performer) also stops the preview. (Player keys during the preview
+  // are routed through WP.preview.stop() first by the live performer, see performer.js.)
   WP.on('perform', function (e) { if (e && e.type === 'stop' && items && !stopping) finish(false); });
 
   WP.preview = {
     play: play, stop: stop, script: script,
-    playing: function () { return !!items; }
+    playing: function () { return !!items; },
+    driving: function () { return driving > 0; }
   };
 })(typeof window !== 'undefined' ? window : globalThis);

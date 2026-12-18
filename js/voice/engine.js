@@ -12,6 +12,11 @@
  *   WP.voice.lastMeter    -> most recent meter or null
  *   WP.voice.ctx, .node   -> the AudioContext and AudioWorkletNode (null before start)
  *   WP.voice.LOOKAHEAD    -> 128 frames
+ *   WP.voice.state        -> last AudioContext state: 'idle' (not started), 'running', 'suspended', 'interrupted',
+ *                            'closed' or 'failed'. Every change is emitted as WP.emit('audio', {state}). While the
+ *                            context is not running (autoplay block, OS interruption, tab suspended), the next
+ *                            pointerdown/keydown/touchend anywhere tries ctx.resume(). If start fails the context is
+ *                            closed and start() can simply be called again.
  * At start the engine sends the sound settings from WP.settings (if present) and, if WP.on exists, forwards
  * later 'settings' events as 'set' events, so the knobs work without the performer doing it.
  */
@@ -21,12 +26,37 @@
   var V = WP.voice = WP.voice || {};
   var SOUND_KEYS = ['tenseness', 'breath', 'tractSize', 'vibRate', 'vibDepth', 'glide', 'volume', 'room'];
   var listeners = [], pendingSets = {}, startPromise = null, lastSent = {};
+  var meterRing = [];   // meters whose buffers go back to the worklet once two newer ones have arrived
+  var gestureOn = false, GESTURES = ['pointerdown', 'keydown', 'touchend'];
 
   V.started = false;
   V.rate = 44100;
   V.ctx = null;
   V.node = null;
   V.lastMeter = null;
+  V.state = 'idle';
+
+  function setState(s) {
+    if (s === V.state) return;
+    V.state = s;
+    if (typeof WP.emit === 'function') { try { WP.emit('audio', { state: s }); } catch (e) { if (root.console) console.error(e); } }
+    watchGestures(s !== 'running' && s !== 'closed' && s !== 'failed' && s !== 'idle');
+  }
+
+  function onGesture() {
+    var ctx = V.ctx;
+    if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+    try { var p = ctx.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* retried on the next gesture */ }
+  }
+
+  function watchGestures(on) {
+    if (on === gestureOn || typeof root.addEventListener !== 'function') return;
+    gestureOn = on;
+    for (var i = 0; i < GESTURES.length; i++) {
+      if (on) root.addEventListener(GESTURES[i], onGesture, true);
+      else root.removeEventListener(GESTURES[i], onGesture, true);
+    }
+  }
   V.LOOKAHEAD = 128;
 
   V.now = function () {
@@ -65,6 +95,17 @@
     if (!d || d.type !== 'meter') return;
     var m = d.m;
     V.lastMeter = m;
+    // recycle the buffers of the meter two behind (the latest and the one before stay valid for listeners)
+    meterRing.push(m);
+    if (meterRing.length > 2) {
+      var old = meterRing.shift(), tr = [];
+      if (old.diam && old.diam.buffer && old.diam.byteLength) tr.push(old.diam.buffer);
+      if (old.nose && old.nose.buffer && old.nose.byteLength) tr.push(old.nose.buffer);
+      if (old.scope && old.scope.buffer && old.scope.byteLength) tr.push(old.scope.buffer);
+      if (tr.length === 3 && V.node) {
+        try { V.node.port.postMessage({ type: 'recycle', diam: old.diam, nose: old.nose, scope: old.scope }, tr); } catch (e) { /* ignore */ }
+      }
+    }
     for (var i = 0; i < listeners.length; i++) { try { listeners[i](m); } catch (err) { if (root.console) console.error(err); } }
     if (typeof WP.emit === 'function') WP.emit('meter', m);
   }
@@ -83,11 +124,18 @@
     if (startPromise) return startPromise;
     opts = opts || {};
     var AC = root.AudioContext || root.webkitAudioContext;
-    if (!AC) return Promise.reject(new Error('Web Audio is not available in this browser'));
+    if (!AC) { setState('failed'); return Promise.reject(new Error('Web Audio is not available in this browser')); }
     var ctx;
-    try { ctx = new AC({ latencyHint: 'interactive' }); } catch (e) { ctx = new AC(); }
-    if (!ctx.audioWorklet) return Promise.reject(new Error('AudioWorklet is not available in this browser'));
+    try { ctx = new AC({ latencyHint: 'interactive' }); } catch (e) {
+      try { ctx = new AC(); } catch (e2) { setState('failed'); return Promise.reject(e2); }
+    }
+    if (!ctx.audioWorklet) {
+      try { ctx.close(); } catch (e) { /* ignore */ }
+      setState('failed');
+      return Promise.reject(new Error('AudioWorklet is not available in this browser'));
+    }
     V.ctx = ctx; V.rate = ctx.sampleRate;
+    ctx.onstatechange = function () { if (V.ctx === ctx) setState(ctx.state); };
     startPromise = ctx.audioWorklet.addModule(WP.voiceWorklet.url()).then(function () {
       var node = new AudioWorkletNode(ctx, WP.voiceWorklet.NAME, {
         numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1],
@@ -104,9 +152,17 @@
       pendingSets = {};
       if (pend.length) V.sendMany(pend);
       if (typeof WP.on === 'function') WP.on('settings', pushSettings);
+      setState(ctx.state);
       return ctx.state === 'running' ? null : ctx.resume();
-    }).then(function () { return V; }, function (err) {
+    }).then(function () { setState(ctx.state); return V; }, function (err) {
+      // clean slate so the next start() (e.g. on the next click) builds everything again
       startPromise = null; V.started = false;
+      if (V.node) { try { V.node.disconnect(); } catch (e) { /* ignore */ } }
+      V.node = null; V.ctx = null; meterRing = [];
+      if (typeof WP.off === 'function') WP.off('settings', pushSettings);
+      ctx.onstatechange = null;
+      try { var c = ctx.close(); if (c && c.catch) c.catch(function () {}); } catch (e) { /* ignore */ }
+      setState('failed');
       throw err;
     });
     return startPromise;

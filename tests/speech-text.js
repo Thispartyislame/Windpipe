@@ -42,6 +42,45 @@ module.exports = async function () {
   eq(L('  \n\n  '), [], 'empty');
   eq(texts("singin' 'cause"), ["singin'", "'cause"], 'edge apostrophes');
 
+  // --- lyric bug classes (review 1): accents, decades, times, labels, repeat marks
+  eq(texts('caf\u00e9 na\u00efve \u00fcber Beyonc\u00e9 jalape\u00f1o'), ['cafe', 'naive', 'uber', 'beyonce', 'jalapeno'], 'accents folded, not deleted');
+  eq(L('caf\u00e9!').map(w => w.display), ['caf\u00e9!'], 'accent kept in display');
+  eq(S.phonemes('caf\u00e9'), 'K AH0 F EY1', 'cafe pronounced');
+  eq(texts("80s '90s 50's"), ['eighties', 'nineties', 'fifties'], 'decades are one step');
+  eq(texts('1960s'), ['nineteen', 'sixties'], 'four-digit decade');
+  eq(L("'90s").map(w => w.display), ["'90s"], 'decade display');
+  eq(texts('10:30 3:00 7:05'), ['ten', 'thirty', 'three', "o'clock", 'seven', 'oh', 'five'], 'times');
+  eq(S.phonemes("o'clock"), 'AH0 K L AA1 K', "o'clock");
+  eq(texts('[Verse 1]\nHello darkness (x2)\n\n[Chorus: Steve]\nOh x3'), ['hello', 'darkness', 'oh'], 'labels and repeat marks not sung');
+  eq(L('[Verse 1]\nhello world (2x)\n[Chorus]\noh').map(w => w.brk), [false, true, false], 'labels keep phrase breaks');
+  eq(texts('(ooh) yeah'), ['ooh', 'yeah'], 'parenthesised backing words are still sung');
+  eq(S.phonemes('b4'), 'B IY1 F AO1 R', 'digits inside a word (no recursion)');
+  eq(S.phonemes('2nite').split(' ')[0], 'T', '2nite');
+
+  // --- heteronyms: sung-lyric reading wins over CMU's first entry
+  const het = { tears: 'T IH1 R Z', tear: 'T IH1 R', live: 'L IH1 V', wind: 'W IH1 N D', wound: 'W UW1 N D',
+    read: 'R IY1 D', lead: 'L IY1 D', lives: 'L AY1 V Z', close: 'K L OW1 S' };
+  for (const w in het) eq(S.phonemes(w), het[w], 'heteronym ' + w);
+
+  // --- vocables and stretched spellings
+  const voc = { oh: 'OW1', ohh: 'OW1', ohhh: 'OW1', ooh: 'UW1', oooh: 'UW1', ooo: 'UW1', ah: 'AA1', ahh: 'AA1',
+    aah: 'AA1', whoa: 'W OW1', woah: 'W OW1', whoaaa: 'W OW1', yeah: 'Y AE1', yeahhh: 'Y AE1', la: 'L AA1',
+    na: 'N AA1', hey: 'HH EY1', heyyy: 'HH EY1', mmm: 'M', mmmm: 'M', woo: 'W UW1', woooo: 'W UW1',
+    sooo: 'S OW1', babyyy: 'B EY1 B IY0' };
+  for (const w in voc) eq(S.phonemes(w), voc[w], 'vocable ' + w);
+  eq(texts("rock 'n' roll"), ['rock', "'n'", 'roll'], "'n' kept");
+  eq(S.phonemes("'n'"), 'AH0 N', "'n'");
+  eq(S.phonemes("'em"), 'AH0 M', "'em");
+  eq(S.phonemes("o'er"), 'OW1 R', "o'er");
+  eq(S.phonemes("ol'"), 'OW1 L', "ol'");
+  eq(S.phonemes('whatcha'), 'W AH1 CH AH0', 'whatcha');
+  eq(S.letterToSound('badger'), 'B AE1 JH ER0', 'dge fallback keeps the following vowel');
+  eq(S.letterToSound('smudge'), 'S M AH1 JH', 'final dge');
+
+  // --- override validation
+  eq(S.checkPhonemes('HH AH0 L OW1'), { ok: true, bad: [] }, 'valid override');
+  eq(S.checkPhonemes('b aa1 Q9 d ax'), { ok: false, bad: ['Q9', 'ax'] }, 'bad override symbols reported');
+
   // --- dictionary
   ok(WP.dict && WP.dict.count > 30000, 'dict has entries: ' + (WP.dict && WP.dict.count));
   eq(S.phonemes('hello'), 'HH AH0 L OW1', 'hello');

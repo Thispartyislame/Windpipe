@@ -2,16 +2,15 @@
 // (WP.perform) sends to WP.voice.send with the audio clock; WP.makePerformer({sink, ...}) with explicit
 // frames is used offline (WP.debug.render), so scripted renders run exactly the same logic as live play.
 //
-// Future events (the fade after a coda, delayed auto-vibrato) are kept in a small queue and only handed to
-// the voice shortly before they are due (HORIZON), so a new key press can still cancel them. Offline uses
-// the same horizon, so timing matches live.
+// Future events (the fade after a coda, delayed auto-vibrato) go to the voice straight away with their real
+// frames. When a new key action supersedes them, the performer first sends {type:'cancel', from: F+1}
+// (contract), which drops every queued event after the key's frame, then the new events. Nothing waits on
+// the main thread, so fades land exactly on time. Offline the sink applies cancel to its own event list.
 (function (root) {
   'use strict';
   var WP = root.WP;
 
   var T = WP.PERFORM_TIMING = {
-    HORIZON_MS: 12,      // events due within this window are sent (and can no longer be cancelled)
-    TICK_MS: 4,          // live queue poll
     ATTACK_MS: 12,       // gain up from silence
     LEGATO_GAIN_MS: 10,  // gain re-assert on a legato word
     QUICK_CODA_MS: 60,   // Z pressed while holding: previous coda squeezed into this
@@ -64,64 +63,59 @@
   }
   function sumDur(segs) { var d = 0; for (var i = 0; i < segs.length; i++) d += segs[i].dur || 0; return d; }
 
-  // opts: {sink(ev), now() -> frame, rate() -> Hz, live: bool, emit: bool}
+  // opts: {sink(ev), now() -> frame, rate() -> Hz, emit: bool}
   WP.makePerformer = function (opts) {
     var P = {
       song: null, index: 0, current: -1,
       phase: 'idle',          // 'idle' | 'hold' (Z held, vowel sustaining) | 'release' (coda/fade)
       stats: { keyToSendMs: null, aheadMs: null, count: 0 }
     };
-    var live = !!opts.live, doEmit = opts.emit !== false;
-    var queue = [], qseq = 0, lastSentT = 0, timer = null;
+    var doEmit = opts.emit !== false;
     var held = { next: false, vib: false };
-    var vibOn = false, pitchHz = 0, soundingUntil = 0, holdStart = 0, holdSegs = [], curWord = null, curPlan = null;
+    var pitchHz = 0, soundingUntil = 0, holdStart = 0, holdSegs = [], curWord = null, curPlan = null;
+    var relCoda = 0;          // ms into the release seq where the coda segs start
+    var autoAt = null;        // frame of the current word's auto-vibrato (null if none / cancelled)
+    // Every event sent, as far as the performer needs to remember it: vib events (to know the vibrato state
+    // at a frame) and anything in the future (for cancel and pending()). Pruned as time passes.
+    var log = [], maxT = -Infinity;
 
     function rate() { return opts.rate(); }
     function ms2f(ms) { return Math.round(ms * rate() / 1000); }
     function emit(name, data) { if (doEmit) WP.emit(name, data); }
 
     function send(ev) {
-      if (ev.t > lastSentT) lastSentT = ev.t;
-      if (ev.type === 'vib') {
-        vibOn = ev.on;
-        if (ev._auto) emit('perform', { type: 'vib', on: ev.on, index: P.current, auto: true });
-      }
+      if (ev.type === 'vib' && ev._auto) emit('perform', { type: 'vib', on: ev.on, index: P.current, auto: true, t: ev.t });
       if (ev._auto != null) delete ev._auto;
+      if (ev.type !== 'cancel' && ev.type !== 'set') {
+        if (ev.t > maxT) maxT = ev.t;
+        log.push({ t: ev.t, type: ev.type, on: ev.on, value: ev.value });
+      }
       opts.sink(ev);
     }
-    function push(ev, tag) { queue.push({ ev: ev, tag: tag || null, n: qseq++ }); if (live) arm(); }
-    // Cancels queued events with this tag. Events of that tag already handed to the voice but still in
-    // the future (within HORIZON of F) cannot be recalled; they are returned so the caller can override them.
-    var sentFuture = [];
-    function cancel(tag, F) {
-      queue = queue.filter(function (q) { return q.tag !== tag; });
-      var late = sentFuture.filter(function (q) { return q.tag === tag && q.ev.t > F; });
-      sentFuture = sentFuture.filter(function (q) { return q.tag !== tag && q.ev.t > F; });
-      return late;
+    // Drops what is no longer needed: past events except the last vib before F.
+    function prune(F) {
+      var lastVib = -1;
+      for (var i = 0; i < log.length; i++) if (log[i].type === 'vib' && log[i].t <= F) lastVib = i;
+      log = log.filter(function (e, i) { return e.t > F || i === lastVib; });
     }
-    function flush(upTo) {
-      if (!queue.length) return;
-      queue.sort(function (a, b) { return a.ev.t - b.ev.t || a.n - b.n; });
-      while (queue.length && queue[0].ev.t <= upTo) {
-        var q = queue.shift();
-        if (q.tag) sentFuture.push({ ev: Object.assign({}, q.ev), tag: q.tag });
-        send(q.ev);
-      }
-      if (live) arm();
+    // Vibrato state the voice will have at frame F (from the events sent so far).
+    function vibAt(F) {
+      var on = false, bt = -Infinity;
+      for (var i = 0; i < log.length; i++) if (log[i].type === 'vib' && log[i].t <= F && log[i].t >= bt) { bt = log[i].t; on = log[i].on; }
+      return on;
     }
-    function arm() {
-      if (timer || !queue.length) return;
-      timer = setInterval(function () {
-        flush(opts.now() + ms2f(T.HORIZON_MS));
-        if (!queue.length) { clearInterval(timer); timer = null; }
-      }, T.TICK_MS);
+    // Takes back everything sent for after frame F. Returns the cancelled entries.
+    function cancelAfter(F) {
+      prune(F);
+      if (!(maxT > F)) return [];
+      var gone = log.filter(function (e) { return e.t > F; });
+      log = log.filter(function (e) { return e.t <= F; });
+      maxT = F;
+      if (autoAt != null && autoAt > F) autoAt = null;
+      send({ t: F, type: 'cancel', from: F + 1 });
+      return gone;
     }
-    // Normalises the frame of a key event: flush what is due, never schedule before something already sent.
-    function frameOf(frame) {
-      var F = frame == null ? opts.now() : Math.round(frame);
-      flush(F + ms2f(T.HORIZON_MS));
-      return F;
-    }
+    function frameOf(frame) { return frame == null ? opts.now() : Math.round(frame); }
 
     function actionOf(code) {
       if (WP.KEY_ACTIONS.indexOf(code) >= 0) return code;
@@ -134,6 +128,26 @@
       emit('word', { index: P.current, word: w[P.current] || null, next: P.index, nextWord: w[P.index] || null });
     }
 
+    // Note -> Hz, kept inside the singable range.
+    function noteHz(note) {
+      var m = WP.noteToMidi(note);
+      if (m == null) m = WP.noteToMidi(WP.song ? WP.song.DEFAULT_NOTE : 'A3');
+      return WP.midiToHz(WP.clamp(m, WP.NOTE_MIN, WP.NOTE_MAX));
+    }
+
+    // Coda segs of the word being released that have not finished by frame F (the one in progress keeps
+    // only its remaining time).
+    function unplayedCoda(F) {
+      if (!curPlan || !curPlan.coda.length) return [];
+      var el = (F - holdStart) * 1000 / rate(), acc = relCoda, out = [];
+      curPlan.coda.forEach(function (s) {
+        var end = acc + (s.dur || 0);
+        if (end > el) out.push(segOut(s, Math.round(Math.min(s.dur || 0, end - el))));
+        acc = end;
+      });
+      return out;
+    }
+
     function startNext(F) {
       var w = words();
       if (!w.length) return false;
@@ -142,21 +156,25 @@
       }
       var word = w[P.index], plan = planFor(word);
       var legato = P.phase === 'hold' || (P.phase === 'release' && F < soundingUntil);
-      var late = cancel('word', F);
-      var segs = [], leadMs = 0;
+      // Coda of the previous word still to play: squeeze it in front of this word.
+      var coda = [];
       if (P.phase === 'hold' && curPlan) {
-        // Z pressed again before release: squeeze the previous word's coda in front of this one.
-        var cd = sumDur(curPlan.coda);
-        if (cd > 0) {
-          var k = Math.min(1, T.QUICK_CODA_MS / cd);
-          curPlan.coda.forEach(function (s) { segs.push(segOut(s, Math.round(s.dur * k))); });
-          leadMs = sumDur(segs);
-        }
+        coda = curPlan.coda.map(function (s) { return segOut(s); });
         emit('perform', { type: 'end', index: P.current });
+      } else if (P.phase === 'release' && legato) {
+        coda = unplayedCoda(F);
+      }
+      var gone = cancelAfter(F);
+      var segs = [], leadMs = 0;
+      var cd = sumDur(coda);
+      if (cd > 0) {
+        var k = Math.min(1, T.QUICK_CODA_MS / cd);
+        coda.forEach(function (s) { s.dur = Math.round(s.dur * k); segs.push(s); });
+        leadMs = sumDur(segs);
       }
       plan.onset.forEach(function (s) { segs.push(segOut(s)); });
       segs.push(segOut(plan.nucleus.seg));
-      var hz = WP.noteToHz(word.note) || WP.noteToHz(WP.song ? WP.song.DEFAULT_NOTE : 'A3');
+      var hz = noteHz(word.note);
       var glideMs = word.glide != null ? word.glide : WP.settings.glide;
       var Lf = F + ms2f(leadMs);
       if (legato) {
@@ -168,13 +186,16 @@
       }
       send({ t: F, type: 'seq', segs: segs });
       if (word.accent) send({ t: Lf, type: 'accent', amount: T.ACCENT });
-      if (vibOn !== held.vib) send({ t: F, type: 'vib', on: held.vib });
-      // A fade (or auto-vibrato) of the previous word that was already sent for just after F: undo it.
-      late.forEach(function (q) {
-        if (q.ev.type === 'gain') send({ t: q.ev.t + 1, type: 'gain', value: 1, ms: T.LEGATO_GAIN_MS });
-        if (q.ev.type === 'vib' && q.ev.on !== held.vib) send({ t: q.ev.t + 1, type: 'vib', on: held.vib });
-      });
-      if (word.vib && !held.vib) push({ t: F + ms2f(T.AUTO_VIB_MS), type: 'vib', on: true, _auto: true }, 'word');
+      // Vibrato at the word start follows X; if a vib change was just taken back, restate it to be sure.
+      var vibCancelled = gone.some(function (e) { return e.type === 'vib'; });
+      if (vibCancelled || vibAt(F) !== held.vib) send({ t: F, type: 'vib', on: held.vib });
+      // A word marked vibrato turns it on by itself after a short delay (harmless if X already holds it on;
+      // it keeps the word's vibrato coming if X is released before then).
+      autoAt = null;
+      if (word.vib) {
+        autoAt = F + ms2f(T.AUTO_VIB_MS);
+        send({ t: autoAt, type: 'vib', on: true, _auto: true });
+      }
       pitchHz = hz; holdStart = F; holdSegs = segs; curWord = word; curPlan = plan;
       P.phase = 'hold'; P.current = P.index; P.index++;
       soundingUntil = Infinity;
@@ -185,10 +206,11 @@
 
     function release(F) {
       var plan = curPlan; if (!plan) { P.phase = 'idle'; return; }
-      cancel('word', F);
+      cancelAfter(F); // the word's pending auto-vibrato, if it has not started yet
       var segs = [];
       var n2 = plan.nucleus.seg2;
       if (n2) segs.push(segOut(n2, T.DIPH_REL_MS));
+      relCoda = sumDur(segs);
       var gainAt, fadeMs;
       var last = plan.coda.length ? plan.coda[plan.coda.length - 1] : (n2 || plan.nucleus.seg);
       var type = phType(last);
@@ -204,7 +226,7 @@
       }
       segs.push({ ctrl: relaxCtrl(), dur: T.RELAX_MS, ph: '', burst: false });
       send({ t: F, type: 'seq', segs: segs });
-      push({ t: gainAt, type: 'gain', value: 0, ms: fadeMs }, 'word');
+      send({ t: gainAt, type: 'gain', value: 0, ms: fadeMs });
       soundingUntil = gainAt + ms2f(fadeMs);
       holdStart = F; holdSegs = segs;
       P.phase = 'release';
@@ -212,9 +234,10 @@
     }
 
     function stop(F) {
-      queue = []; sentFuture = [];
+      cancelAfter(F);
       send({ t: F, type: 'stop' });
-      vibOn = false; held.next = false; held.vib = false;
+      if (vibAt(F)) send({ t: F, type: 'vib', on: false });
+      held.next = false; held.vib = false; autoAt = null;
       P.phase = 'idle'; soundingUntil = 0; curPlan = null; curWord = null; holdSegs = [];
       emit('perform', { type: 'stop', index: P.current });
     }
@@ -234,6 +257,16 @@
       return P;
     };
 
+    // Set the next word to sing (e.g. "start here" in the editor). A sounding word stays highlighted.
+    P.setIndex = function (i) {
+      var n = words().length;
+      i = Math.max(0, Math.min(n, Math.floor(+i || 0)));
+      P.index = i;
+      if (P.phase !== 'hold') P.current = -1;
+      wordEvent();
+      return P;
+    };
+
     P.keyDown = function (code, frame) {
       var a = actionOf(code); if (!a) return false;
       var F = frameOf(frame);
@@ -248,17 +281,23 @@
           return true;
         case 'vib':
           held.vib = true;
-          queue =queue.filter(function (q) { return !(q.ev.type === 'vib'); });
-          send({ t: F, type: 'vib', on: true });
+          prune(F);
+          if (!vibAt(F)) send({ t: F, type: 'vib', on: true });
           emit('perform', { type: 'vib', on: true, index: P.current });
           return true;
         case 'back':
-          P.index = Math.max(0, P.index - 1);
-          P.current = P.index - 1;
+          if (P.phase === 'hold') {
+            // A word is sounding: keep it highlighted, only move what plays next.
+            P.index = Math.max(0, P.index - 1);
+          } else {
+            P.index = Math.max(0, P.index - 1);
+            P.current = P.index - 1;
+          }
           wordEvent();
           return true;
         case 'home':
-          P.index = 0; P.current = -1;
+          P.index = 0;
+          if (P.phase !== 'hold') P.current = -1;
           wordEvent();
           return true;
         case 'stop':
@@ -280,9 +319,12 @@
       if (a === 'vib') {
         if (!held.vib) return false;
         held.vib = false;
-        // A word marked vibrato keeps it while it is held.
-        if (P.phase === 'hold' && curWord && curWord.vib && F - holdStart >= ms2f(T.AUTO_VIB_MS)) return true;
-        send({ t: F, type: 'vib', on: false });
+        prune(F);
+        // Back to the word's own vibrato: a vibrato word keeps it once its auto-vibrato has started; if that
+        // is still pending, vibrato goes off now and the queued auto event turns it on at its time.
+        var own = autoAt != null && autoAt <= F && P.phase !== 'idle' && F < soundingUntil;
+        if (own) return true;
+        if (vibAt(F)) send({ t: F, type: 'vib', on: false });
         emit('perform', { type: 'vib', on: false, index: P.current });
         return true;
       }
@@ -291,13 +333,17 @@
 
     // Stop and forget everything (used when the clock changes or a render starts).
     P.reset = function () {
-      queue = []; sentFuture = []; held.next = held.vib = false; vibOn = false; P.phase = 'idle'; soundingUntil = 0;
-      curPlan = null; curWord = null; lastSentT = 0; holdSegs = [];
-      if (timer) { clearInterval(timer); timer = null; }
+      log = []; maxT = -Infinity; autoAt = null;
+      held.next = held.vib = false; P.phase = 'idle'; soundingUntil = 0;
+      curPlan = null; curWord = null; holdSegs = [];
     };
-    // Send everything still queued (offline: at the end of the script).
-    P.flushAll = function () { flush(Infinity); };
-    P.pending = function () { return queue.map(function (q) { return Object.assign({ tag: q.tag }, q.ev); }); };
+    // Kept for callers of the old queued design: nothing is held back any more.
+    P.flushAll = function () {};
+    // Events sent for after `frame` (default: now) that a new key action would cancel.
+    P.pending = function (frame) {
+      var F = frame == null ? opts.now() : frame;
+      return log.filter(function (e) { return e.t > F; }).map(function (e) { return Object.assign({}, e); });
+    };
 
     // Settings that affect sound as 'set' events (the live engine forwards 'settings' itself; offline
     // renders send them at t=0 from WP.debug).
@@ -327,8 +373,8 @@
         phase: P.phase === 'release' && now >= soundingUntil ? 'idle' : P.phase,
         word: cur ? cur.text : null, note: cur ? cur.note : null, nextWord: nx ? nx.text : null,
         phoneme: ph ? String(ph).replace(/\d/g, '') : null,
-        hz: pitchHz, vib: vibOn, zHeld: held.next, xHeld: held.vib,
-        frame: now, rate: rate(), pending: queue.length,
+        hz: pitchHz, vib: vibAt(now), zHeld: held.next, xHeld: held.vib,
+        frame: now, rate: rate(), pending: P.pending(now).length,
         ph: curPlan ? curPlan.ph : null
       };
     };
@@ -346,6 +392,8 @@
     var pn = root.performance && root.performance.now ? root.performance.now() : Date.now();
     return Math.round(pn * liveRate() / 1000);
   }
+  // Latency stats: core.js stamps the key event (P.lastKeyStamp, performance.now() timebase) before calling
+  // keyDown/keyUp and clears it after, so only the key's own first event is measured.
   function liveSink(ev) {
     var V = WP.voice;
     var P = WP.perform;
@@ -357,14 +405,28 @@
     }
     if (V && V.started && typeof V.send === 'function') V.send(ev);
   }
-  var perf = WP.makePerformer({ sink: liveSink, now: liveNow, rate: liveRate, live: true, emit: true });
+  var perf = WP.makePerformer({ sink: liveSink, now: liveNow, rate: liveRate, emit: true });
   // When the audio clock appears (voice started) frames jump: drop any timing state from the old clock.
   var baseKeyDown = perf.keyDown;
   function checkClock() {
     var on = !!(WP.voice && WP.voice.started);
     if (on !== clockLive) { clockLive = on; perf.reset(); perf.forgetSettings(); }
   }
-  perf.keyDown = function (code, frame) { checkClock(); return baseKeyDown(code, frame); };
+  // A performance key pressed by the player while the preview plays stops the preview first, then acts.
+  var STOPS_PREVIEW = { next: 1, back: 1, home: 1, stop: 1 };
+  function stopPreviewFor(code) {
+    var Pv = WP.preview;
+    if (!Pv || !Pv.playing() || Pv.driving()) return;
+    var a = WP.KEY_ACTIONS.indexOf(code) >= 0 ? code : WP.actionFor(code);
+    if (STOPS_PREVIEW[a]) Pv.stop();
+  }
+  perf.keyDown = function (code, frame) { checkClock(); stopPreviewFor(code); return baseKeyDown(code, frame); };
+  var baseSetIndex = perf.setIndex;
+  perf.setIndex = function (i) {
+    var Pv = WP.preview;
+    if (Pv && Pv.playing() && !Pv.driving()) Pv.stop();
+    return baseSetIndex(i);
+  };
   var baseKeyUp = perf.keyUp;
   perf.keyUp = function (code, frame) { checkClock(); return baseKeyUp(code, frame); };
   WP.perform = perf;

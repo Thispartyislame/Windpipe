@@ -12,8 +12,10 @@
   ui.fitCanvas = function (cv) {
     var dpr = Math.min(window.devicePixelRatio || 1, 3);
     var r = cv.getBoundingClientRect();
-    var w = Math.max(1, Math.round(r.width)), h = Math.max(1, Math.round(r.height));
-    var pw = Math.round(w * dpr), ph = Math.round(h * dpr);
+    // Device pixels straight from the exact CSS box (rounding the CSS size first made the backing store up
+    // to one device pixel too big at dpr 2, so the canvas was resampled and blurred).
+    var pw = Math.max(1, Math.round(r.width * dpr)), ph = Math.max(1, Math.round(r.height * dpr));
+    var w = pw / dpr, h = ph / dpr;
     var changed = false;
     if (cv.width !== pw || cv.height !== ph) { cv.width = pw; cv.height = ph; changed = true; }
     var ctx = cv._ctx || (cv._ctx = cv.getContext('2d'));
@@ -45,7 +47,18 @@
     if (WP.midiToNote) { try { var r = WP.midiToNote(m); if (r) return r; } catch (e) { /* fall through */ } }
     return NAMES[((m % 12) + 12) % 12] + (Math.floor(m / 12) - 1);
   };
-  ui.normNote = function (s) { var m = ui.noteToMidi(s); return m == null ? null : ui.midiToNote(m); };
+  // Singable range (core's WP.NOTE_MIN..NOTE_MAX, C1..C6); notes outside it are invalid input.
+  ui.noteMin = function () { return typeof WP.NOTE_MIN === 'number' ? WP.NOTE_MIN : 24; };
+  ui.noteMax = function () { return typeof WP.NOTE_MAX === 'number' ? WP.NOTE_MAX : 84; };
+  ui.noteInRange = function (s) {
+    if (typeof WP.noteInRange === 'function') { try { return !!WP.noteInRange(s); } catch (e) { /* fall through */ } }
+    var m = ui.noteToMidi(s); return m != null && m >= ui.noteMin() && m <= ui.noteMax();
+  };
+  ui.normNote = function (s) {
+    var m = ui.noteToMidi(s);
+    if (m == null || !ui.noteInRange(s)) return null;
+    return ui.midiToNote(m);
+  };
   ui.hzToMidi = function (hz) { return 69 + 12 * Math.log(hz / 440) / Math.LN2; };
   ui.isBlack = function (m) { var p = ((m % 12) + 12) % 12; return p === 1 || p === 3 || p === 6 || p === 8 || p === 10; };
 

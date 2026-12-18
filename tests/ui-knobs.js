@@ -74,6 +74,20 @@ module.exports = async function () {
     const txt = await page.locator('.knob[data-key="room"] .k-val').textContent();
     check(txt === '90%', 'knob follows settings: ' + txt);
 
+    // the glowing value arc stays inside the canvas: at full value no lit pixels touch the canvas edge
+    const edge = await page.evaluate(async () => {
+      const k = WP.ui.knobs.list.find(x => x.def.key === 'volume');
+      const old = WP.settings.volume;
+      WP.setSetting('volume', 1); await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const c = k.cv, d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data, W = c.width, H = c.height;
+      let lit = 0;
+      for (let x = 0; x < W; x++) for (const y of [0, H - 1]) if (d[(y * W + x) * 4 + 3] > 8) lit++;
+      for (let y = 0; y < H; y++) for (const x of [0, W - 1]) if (d[(y * W + x) * 4 + 3] > 8) lit++;
+      WP.setSetting('volume', old);
+      return lit;
+    });
+    check(edge === 0, 'knob glow clipped at the canvas edge: ' + edge + ' edge pixels lit');
+
     check(errors.length === 0, 'page errors: ' + errors.join(' | ') + ' ' + stacks.join(' | '));
   } finally { await app.close(); }
 };

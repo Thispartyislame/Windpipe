@@ -136,7 +136,10 @@ its own). Event bus `WP.on(name, fn)`, `WP.off`, `WP.emit(name, data)`. Events: 
 `word` ({index, word} current word changed), `settings` (settings object), `perform` ({type:'start'|'end'|
 'stop'|'vib', index}), `meter` (meter object from the voice). `WP.settings` object (below), `WP.setSetting(k,v)`
 emits `settings`. `WP.test` true when `?test=1`. Notes: `WP.noteToHz('A4')` = 440, `WP.noteToMidi`,
-`WP.midiToNote` (sharps, e.g. `C#4`), accepts `Bb2`, `F#3`.
+`WP.midiToNote` (sharps, e.g. `C#4`), accepts `Bb2`, `F#3`. Singable range `WP.NOTE_MIN`..`WP.NOTE_MAX` = 24..84
+(C1..C6); `WP.noteInRange(v)`; `WP.normNote` returns null outside it. `word` event is `{index, word, next,
+nextWord}` (index = sounding/last sung word, next = what Z sings). Also `preview` `{playing}`, `capture`
+`{action}|null`, `audio` `{state}`; `perform` events may carry `legato`, `on`, `auto`.
 
 ### Settings keys (defaults)
 `tenseness` 0..1 (0.6), `breath` 0..1 (0.15), `tractSize` 0.8..1.2 (1.0), `vibRate` Hz 3..8 (5.5),
@@ -161,7 +164,12 @@ ctrl2:{partial, diphthong end / affricate release}, dur: ms, burst: bool}`. ARPA
 `WP.speech.lyrics(text)` -> `[{text, display, brk}]` (brk = phrase break after this word).
 `WP.speech.phonemes(word)` -> `'HH AH0 L OW1'` (dict or fallback). `WP.speech.plan(text, ph?)` ->
 `{text, ph, onset:[seg], nucleus:{seg, seg2|null}, coda:[seg]}` with `seg = {ph, ctrl: full ctrl frame,
-dur: ms, burst: bool}`. Earlier syllables of a multi-syllable word are included at the front of `onset`.
+dur: ms, burst: bool, stress?}`. Earlier syllables of a multi-syllable word are included at the front of `onset`.
+Also `WP.speech.NEUTRAL`, `REST` (neutral, unvoiced: after a coda), `CTRL_KEYS`, `frame(partial, base)`,
+`fold(str)` (strips accents), `LYRIC_PRON` (lyric-preferred pronunciations checked before the dictionary:
+tears, live, wind, read, lead...), `checkPhonemes(str)` -> `{ok, bad[]}`. Overrides without stress digits:
+stress copied from the dictionary pronunciation when the vowel count matches, else the first vowel is held.
+Vowels are retuned with `node tools/tune-vowels.js --write`; words checked with `tools/check-words.js`.
 
 ### Voice (dev-voice)
 DSP: `WP.dspFactory` is ONE self-contained function (no outside references) that returns
@@ -177,7 +185,8 @@ applies each at its exact frame):
 - `{t, type:'vib', on}` vibrato on/off (eased ~150 ms); rate/depth from settings.
 - `{t, type:'set', key, value}` any setting from the list above that affects sound.
 - `{t, type:'stop'}` fast fade (~15 ms) to silence, articulators to neutral.
-- `{t, type:'cancel', from}` drop every queued (not yet applied) event whose frame is >= `from`. Lets the
+- `{t, type:'cancel', from}` (acts when received, not at `t`) drop every queued (not yet applied) event whose
+  frame is >= `from`; events sent after it are kept. The performer uses `from = F+1`. Lets the
   performer send future events (fades, delayed vibrato) to the worklet straight away and take them back
   when the player does something new, instead of holding them on the main thread.
 Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `now()` -> current frame,
@@ -186,12 +195,18 @@ Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `
 Float32Array(1024) recent output, ctrl}`; also emitted as `WP.emit('meter', m)`.
 The engine emits `WP.emit('audio', {state})` (`'running'|'suspended'|'interrupted'|'closed'|'failed'`) whenever
 the AudioContext state changes, and tries `resume()` on the next user gesture; the UI shows it.
-Offline `WP.voice.renderOffline(events, seconds, {rate=44100, seed=1})` -> `{samples, rate, meters}` using the
-same `WP.dsp`. Analysis `WP.analyze`: `f0(samples, rate)`, `rms`, `formants` per 10 ms frame, `toWav(samples,
+`WP.voice.state` = last audio state ('idle' before start). The engine hands meter buffers back to the worklet
+(`{type:'recycle'}`) two meters later, so only the newest two meters are guaranteed intact.
+Offline `WP.voice.renderOffline(events, seconds, {rate=44100, seed=1, settings})` -> `{samples, rate, meters}`
+using the same `WP.dsp`, queuing events in list (send) order. Analysis `WP.analyze`: `f0(samples, rate)`, `rms`, `formants` per 10 ms frame, `toWav(samples,
 rate)` -> Uint8Array.
 
 ### Performer (dev-perform, `WP.perform`)
-`setSong(song)`, `song`, `index` (next word to sing), `keyDown(code, frame?)`, `keyUp(code, frame?)`, `state()`.
+`setSong(song, {applySettings, silent})`, `song`, `index` (next word to sing), `setIndex(i)` (start here; stops
+a running preview), `keyDown(code, frame?)`, `keyUp(code, frame?)`, `state()`. Future events (fades, auto
+vibrato) are sent at once with their real frames and superseded with `cancel`. Diphthongs move to their second
+target on Z release (sung style). Any performance key stops a running preview first (`WP.preview.driving()`
+marks the preview's own keys). `WP.song.changed()` after editing a song in place.
 It turns keys into voice events through a sink (`WP.voice.send` live, an array offline). `WP.preview.play()/
 stop()`. Storage `WP.storage.save/load/exportJson/importJson`.
 
@@ -201,7 +216,8 @@ glide:null|ms, len:1 (beats, preview), vib:false, accent:false, brk:false}]}`.
 
 ### Debug (dev-perform, `js/perform/debug.js`)
 `WP.debug.seed(n)`, `key(code, down)`, `render(song, script)` where script = `[{t: seconds, key: code,
-down: bool}]` -> `{samples, rate, f0[], rms[], formants[], frameMs:10, events}`, `state()`, `shot()` (async,
+down: bool}]` -> `{samples, rate, f0[], rms[], formants[], frameMs:10, events}`, `events(song, script)` (event
+list only, with a `cancels` count), `state()`, `shot()` (async,
 data URL of the whole UI, made by dev-ui as `WP.ui.shot()`).
 
 ### Tests
@@ -216,8 +232,26 @@ F1/F2 in the right regions for /a/ /i/ /u/, no NaN, no clicks (sample-to-sample 
 and stop, vibrato adds the set depth, Z/X timings land where scripted. Every visible feature gets a
 screenshot check. Also export a few WAVs to a temp folder so a person can listen.
 
+## UI notes (dev-ui)
+Script order inside `js/ui/`: util, head, scope, knobs, piano, editor, shot, main. `?demo=1` animates the head
+without audio; `WP.ui.setMeter(m)` injects a meter for tests; `WP.ui.stats` frame cost; `WP.ui.head.DIAM_SCALE`
+10 mm per diameter unit. Double-click a chip / Shift+Enter / popover "Start here" = start from that word.
+Layout fits down to 1280x560.
+
+## Build history
+- **First playable (build/first-playable).** Voice: LF glottis, 44-segment waveguide + nose, place-dependent
+  frication, bursts, loudness normaliser (vowels within ~1 dB across A2..A5), lookahead limiter, reverb,
+  data: URL worklet, audio-state handling, idle path. Speech: CMU dict (41k words, 650 KB), lyric-preferred
+  pronunciations, accents/decades/times/vocables, tuned vowels, onset/nucleus/coda plans with
+  coarticulation. Performer: Z/X/Backspace/Home/Esc, legato, coda protection on re-taps, cancelable future
+  events, preview, autosave/import/export. UI: head view from the real tract, scope, spectrum, tuner, knobs,
+  piano, chip editor. One review round fixed: s/z hiss lost next to round vowels, heteronyms, stale reverb
+  tail, hot gain staging, 16 dB vowel level jumps, harsh /s/, late fades, preview/key mixing, Enter focus
+  trap, laptop layout. Known weak: /l/ /r/ rough, AO F2 high, UW hand-set, fallback rules ~17% phoneme error,
+  formant estimator unreliable at A4+.
+
 ## Roadmap
-1. NEXT: first playable version (see `.claude/next-build.md`).
+1. NEXT: listen tests with Steve and tune by ear (consonant clarity, /l/ /r/, voice presets).
 2. Per-syllable notes (melisma: hold one syllable across several notes with a third key), timing record and
    playback of a performance, Export WAV of a performance.
 3. Web MIDI input (play notes from a controller, knobs mapped to the on-screen knobs), more voices/presets

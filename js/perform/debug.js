@@ -12,12 +12,18 @@
     var rate = o.rate || 44100;
     var r = WP.song.validate(song);
     if (!r.ok) throw new Error('render: bad song: ' + r.error);
-    var out = [];
+    var out = [], cancels = 0;
+    // The sink applies {type:'cancel'} itself (drops the events sent earlier for frames >= from), exactly
+    // what the worklet does with its queue, so the event list handed to the offline renderer is the one
+    // that plays live, and does not depend on the renderer sorting events by frame.
     var P = WP.makePerformer({
-      sink: function (ev) { out.push(ev); },
+      sink: function (ev) {
+        if (ev.type === 'cancel') { out = out.filter(function (e) { return e.t < ev.from; }); cancels++; return; }
+        out.push(ev);
+      },
       now: function () { return 0; },
       rate: function () { return rate; },
-      live: false, emit: false
+      emit: false
     });
     P.setSong(r.song, { silent: true });
     if (o.from) P.index = o.from;
@@ -36,11 +42,10 @@
         if (s.down) P.keyDown(s.key, f); else P.keyUp(s.key, f);
         last = Math.max(last, s.t);
       });
-      P.flushAll();
     } finally { WP.settings.glide = glideSaved; }
     out.sort(function (a, b) { return a.t - b.t; }); // stable: same-frame events keep send order
     var endT = out.length ? out[out.length - 1].t / rate : 0;
-    return { events: out, seconds: o.seconds || Math.max(last, endT) + (o.tail == null ? 0.6 : o.tail), rate: rate };
+    return { events: out, cancels: cancels, seconds: o.seconds || Math.max(last, endT) + (o.tail == null ? 0.6 : o.tail), rate: rate };
   }
 
   function render(song, script, o) {

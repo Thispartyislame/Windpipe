@@ -1,5 +1,8 @@
 // Word editor: lyrics -> chips (phrase breaks), note entry by typing / arrow keys (Shift = octave) / piano
 // click, Fill, the options popover, phoneme override, and typing in chip fields never reaches the performer.
+// Also: after Enter in a note box Z sings (focus goes back to the live chip), note/option edits update only
+// their chip (no rebuild, fast on 240 words), start-from-word (double-click, Shift+Enter, popover), Z is
+// blocked while a dialog is open, unknown phoneme tokens are marked, notes outside C1..C6 are rejected.
 const { open, check } = require('./lib');
 
 module.exports = async function () {
@@ -43,6 +46,27 @@ module.exports = async function () {
     await page.keyboard.type('zz9'); await page.keyboard.press('Enter');
     ws = await words();
     check(ws[1].note === 'A#2', 'invalid note rejected: ' + ws[1].note);
+    // out of the singable range (C1..C6): marked while typing, rejected on Enter
+    for (const bad of ['C7', 'B0']) {
+      await note.click(); await page.keyboard.press('Control+A'); await page.keyboard.type(bad);
+      const marked = await note.evaluate(e => e.classList.contains('bad'));
+      check(marked, `${bad} marked invalid while typing`);
+      await page.keyboard.press('Enter');
+      ws = await words();
+      check(ws[1].note === 'A#2', `${bad} rejected: ` + ws[1].note);
+    }
+    for (const ok of ['C6', 'C1']) {
+      await note.click(); await page.keyboard.press('Control+A'); await page.keyboard.type(ok); await page.keyboard.press('Enter');
+      ws = await words();
+      check(ws[1].note === ok, `${ok} (range edge) accepted: ` + ws[1].note);
+    }
+    // nudging clamps to the range
+    const edge = await page.evaluate(() => { const E = WP.ui.editor; E.setNote(1, 'B5'); E.nudge(1, 12); const hi = WP.perform.song.words[1].note;
+      E.setNote(1, 'D1'); E.nudge(1, -12); const lo = WP.perform.song.words[1].note;
+      WP.ui.piano.fitSong(WP.perform.song); return { hi, lo, plo: WP.ui.piano.lo, phi: WP.ui.piano.hi, min: WP.NOTE_MIN, max: WP.NOTE_MAX }; });
+    check(edge.hi === 'C6' && edge.lo === 'C1', 'nudge clamps to C1..C6: ' + JSON.stringify(edge));
+    check(edge.plo >= edge.min && edge.phi <= edge.max, 'piano shows only the singable range: ' + JSON.stringify(edge));
+    await page.evaluate(() => WP.ui.editor.setNote(1, 'A#2'));
 
     // ---- typing in the phoneme field: z, x, Backspace, Home stay in the field ----
     const ph = page.locator('#chips .chip').nth(2).locator('.chip-ph');
@@ -135,6 +159,120 @@ module.exports = async function () {
     check(hl.singing === 0 && hl.next === 1, 'sounding and next chips highlighted: ' + JSON.stringify(hl));
     check(/hello/.test(hl.hudNow) && hl.hudNext === ws[1].text, 'HUD shows now/next: ' + JSON.stringify(hl));
 
+    await focusAndStart(page);
+    await partialUpdates(page);
+
     check(errors.length === 0, 'page errors: ' + errors.join(' | '));
   } finally { await app.close(); }
 };
+
+const active = page => page.evaluate(() => {
+  const a = document.activeElement;
+  return { chip: a.classList.contains('chip'), i: a.dataset ? +a.dataset.i : -1, connected: a.isConnected, idx: WP.perform.index, el: a.tagName + '.' + a.className, val: a.value };
+});
+async function tapZ(page) { await page.keyboard.down('z'); await page.waitForTimeout(40); await page.keyboard.up('z'); await page.waitForTimeout(40); }
+
+async function focusAndStart(page) {
+  await page.evaluate(() => { WP.perform.keyDown('Escape'); WP.perform.keyUp('Escape'); WP.perform.keyDown('Home'); WP.perform.keyUp('Home'); });
+  // ---- Enter in a note box -> focus on the (live) chip -> Z sings ----
+  const note = page.locator('#chips .chip').nth(2).locator('.chip-note');
+  await note.click(); await page.keyboard.press('Control+A'); await page.keyboard.type('G3'); await page.keyboard.press('Enter');
+  let a = await active(page);
+  check(a.chip && a.i === 2 && a.connected, 'Enter in a note box focuses its chip: ' + JSON.stringify(a));
+  const i0 = a.idx;
+  await tapZ(page);
+  a = await active(page);
+  check(a.idx === i0 + 1, `Z after a note edit sings (index ${i0} -> ${a.idx})`);
+  check((await page.evaluate(() => WP.perform.song.words[2].note)) === 'G3', 'note G3 saved');
+  // chip -> Enter -> type -> Enter -> Z
+  await page.evaluate(() => WP.ui.editor.select(3, true));
+  await page.keyboard.press('Enter');
+  check((await page.evaluate(() => document.activeElement.classList.contains('chip-note'))), 'Enter on a chip edits its note');
+  await page.keyboard.type('D3'); await page.keyboard.press('Enter');
+  a = await active(page);
+  check(a.chip && a.i === 3, 'second Enter returns to the chip: ' + JSON.stringify(a));
+  const i1 = a.idx; await tapZ(page);
+  check((await active(page)).idx === i1 + 1, 'Z sings after chip -> Enter -> type -> Enter');
+  // Enter in a phoneme box also returns to the chip
+  await page.locator('#chips .chip').nth(4).locator('.chip-ph').click();
+  await page.keyboard.press('Enter');
+  a = await active(page);
+  check(a.chip && a.i === 4, 'Enter in a phoneme box focuses its chip: ' + JSON.stringify(a));
+
+  // ---- start from a chosen word ----
+  await page.locator('#chips .chip').nth(5).locator('.chip-word').dblclick();
+  a = await active(page);
+  check(a.idx === 5 && a.chip && a.i === 5, 'double-click a chip: next word = 5 ' + JSON.stringify(a));
+  await page.waitForTimeout(40);
+  check((await page.evaluate(() => document.querySelectorAll('#chips .chip')[5].classList.contains('next'))), 'chip 5 marked NEXT');
+  await page.evaluate(() => WP.ui.editor.select(1, true));
+  await page.keyboard.press('Shift+Enter');
+  check((await active(page)).idx === 1, 'Shift+Enter on a chip: next word = 1');
+  await page.locator('#chips .chip').nth(3).locator('.chip-opt').click();
+  await page.locator('#popover button', { hasText: 'Start here' }).click();
+  a = await active(page);
+  check(a.idx === 3 && !(await page.isVisible('#popover')), 'popover Start here: next word = 3 ' + JSON.stringify(a));
+  const i2 = a.idx; await tapZ(page);
+  const cur = await page.evaluate(() => WP.perform.current);
+  check(cur === 3 && (await active(page)).idx === i2 + 1, 'Z then sings the chosen word: current ' + cur);
+
+  // ---- dialogs block performance keys; Esc closes them ----
+  for (const btn of ['#btnHelp', '#btnKeys']) {
+    await page.click(btn);
+    const before = await page.evaluate(() => ({ idx: WP.perform.index, n: window.__perf }));
+    await tapZ(page);
+    await page.keyboard.down('x'); await page.keyboard.up('x');
+    const after = await page.evaluate(() => ({ idx: WP.perform.index, n: window.__perf }));
+    check(after.idx === before.idx && after.n === before.n, `${btn}: Z/X do nothing while the dialog is open ${JSON.stringify([before, after])}`);
+    await page.keyboard.press('Escape');
+    check(!(await page.isVisible(btn === '#btnHelp' ? '#helpOverlay' : '#keysOverlay')), `${btn}: Esc closes the dialog`);
+  }
+
+  // ---- unknown phoneme tokens are marked, not silently dropped ----
+  if (await page.evaluate(() => typeof (WP.speech && WP.speech.checkPhonemes) === 'function')) {
+    const ph = page.locator('#chips .chip').nth(2).locator('.chip-ph');
+    await ph.click(); await page.keyboard.press('Control+A'); await page.keyboard.type('S QQ IH1 NG');
+    let m = await ph.evaluate(e => ({ bad: e.classList.contains('bad'), title: e.title }));
+    check(m.bad && /QQ/.test(m.title), 'typing an unknown phoneme marks the field: ' + JSON.stringify(m));
+    await page.keyboard.press('Enter');
+    m = await ph.evaluate(e => ({ bad: e.classList.contains('bad'), title: e.title, v: e.value }));
+    const stored = await page.evaluate(() => WP.perform.song.words[2].ph);
+    check(m.bad && /QQ/.test(m.title) && /QQ/.test(stored), 'committed unknown token stays visible and marked: ' + JSON.stringify([m, stored]));
+    await ph.click(); await page.keyboard.press('Control+A'); await page.keyboard.type('S IH1 NG'); await page.keyboard.press('Enter');
+    m = await ph.evaluate(e => ({ bad: e.classList.contains('bad') }));
+    check(!m.bad, 'valid phonemes clear the mark');
+  } else console.log('  (WP.speech.checkPhonemes missing: phoneme marking not tested)');
+}
+
+// Note and option edits update only the affected chip: no rebuild, fast at 240 words.
+async function partialUpdates(page) {
+  const r = await page.evaluate(async () => {
+    const t = Array.from({ length: 240 }, (_, i) => 'word' + (i % 17)).join(' ');
+    WP.ui.editor.applyLyrics(t);
+    const E = WP.ui.editor;
+    E.select(100, true);
+    const chip = document.querySelectorAll('#chips .chip')[100], other = document.querySelectorAll('#chips .chip')[7];
+    const rb = E.rebuilds, times = [];
+    for (let k = 0; k < 20; k++) {
+      const t0 = performance.now();
+      document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: k % 2 ? 'ArrowDown' : 'ArrowUp', bubbles: true }));
+      document.body.offsetHeight; // force layout
+      times.push(performance.now() - t0);
+    }
+    WP.ui.editor.setNote(100, 'C5');
+    const p = WP.perform.song; p.words[100].vib = true; WP.ui.commitSong(p);
+    const out = { rebuilds: E.rebuilds - rb, sameEl: document.querySelectorAll('#chips .chip')[100] === chip && other.isConnected,
+      noteShown: chip.querySelector('.chip-note').value, flags: chip.querySelector('.chip-flags') && chip.querySelector('.chip-flags').textContent,
+      avg: times.reduce((a, b) => a + b) / times.length, max: Math.max.apply(null, times), focused: document.activeElement === chip };
+    // a structural change still rebuilds
+    p.words[5].brk = true; WP.ui.commitSong(p);
+    out.rebuildOnBreak = E.rebuilds - rb - out.rebuilds;
+    return out;
+  });
+  console.log(`  note nudge at 240 words: avg ${r.avg.toFixed(2)} ms, max ${r.max.toFixed(2)} ms (sync, incl. layout)`);
+  check(r.rebuilds === 0 && r.sameEl, 'note/option edits do not rebuild the chips: ' + JSON.stringify(r));
+  check(r.noteShown === 'C5' && /VIB/.test(r.flags || ''), 'edited chip shows the new note and flags: ' + JSON.stringify(r));
+  check(r.focused, 'the chip keeps focus through edits');
+  check(r.avg < 8, `note nudge too slow at 240 words: ${r.avg.toFixed(2)} ms`);
+  check(r.rebuildOnBreak === 1, 'phrase-break change rebuilds once: ' + r.rebuildOnBreak);
+}

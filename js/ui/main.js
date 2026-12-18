@@ -147,12 +147,22 @@
       if (e.key === 'Escape' && !$('popover').hidden && !ui.isField(e.target)) {
         e.preventDefault(); e.stopImmediatePropagation(); ui.editor.closePopover(); return;
       }
-      if (!open && e.key === '?' && !ui.isField(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); openOverlay('helpOverlay'); }
+      if (!open && e.key === '?' && !ui.isField(e.target)) { e.preventDefault(); e.stopImmediatePropagation(); openOverlay('helpOverlay'); return; }
+      // A dialog is open: performance keys must not sing behind it (key capture in the Keys dialog still
+      // gets every key, since core handles capture before actions).
+      if (open && !(WP.capturing && WP.capturing()) && isPerfKey(e.code)) { e.preventDefault(); e.stopPropagation(); }
     }, true);
+
+  }
+  function isPerfKey(code) {
+    var k = ui.keys();
+    for (var a in k) if (k[a] === code) return true;
+    return false;
   }
   function openOverlayId() { return !$('helpOverlay').hidden ? 'helpOverlay' : !$('keysOverlay').hidden ? 'keysOverlay' : null; }
   function openOverlay(id) {
     renderKeysTable();
+    if (WP.releaseAllKeys) WP.releaseAllKeys(); // a held Z/X must not stay stuck behind the dialog
     $(id).hidden = false;
     var b = $(id).querySelector('[data-close]'); if (b) b.focus();
   }
@@ -184,11 +194,30 @@
     });
   }
 
-  // ---------------- audio start ----------------
-  function audioOn() { return !!(WP.voice && WP.voice.started); }
+  // ---------------- audio start / state ----------------
+  // State comes from the engine's 'audio' event ('running'|'suspended'|'interrupted'|'closed'|'failed');
+  // before the first event it is derived from WP.voice.started and the context's own state.
+  var audioEvt = null;
+  function audioState() {
+    var V = WP.voice;
+    if (!V || !V.started) return audioEvt === 'failed' ? 'failed' : 'off';
+    if (audioEvt) return audioEvt;
+    return (V.ctx && V.ctx.state) || 'running';
+  }
+  function audioOn() { return audioState() === 'running'; }
+  ui.audioState = audioState;
   var starting = null;
+  function resumeAudio() {
+    var V = WP.voice;
+    if (typeof V.resume === 'function') return Promise.resolve(V.resume());
+    if (V.ctx && V.ctx.resume && V.ctx.state !== 'closed') return V.ctx.resume();
+    return Promise.resolve();
+  }
   function ensureAudio() {
-    if (audioOn() || !WP.voice || !WP.voice.start) return Promise.resolve();
+    if (!WP.voice || !WP.voice.start) return Promise.resolve();
+    var st = audioState();
+    if (st === 'running') return Promise.resolve();
+    if (WP.voice.started && st !== 'closed') return resumeAudio().then(updateAudioState);
     if (starting) return starting;
     var btn = $('startAudio');
     btn.classList.add('busy');
@@ -196,32 +225,61 @@
       starting = null; btn.classList.remove('busy'); updateAudioState();
     }, function (e) {
       starting = null; btn.classList.remove('busy');
-      btn.querySelector('.sa-sub').textContent = 'Audio could not start: ' + (e && e.message || e) + ' (click to retry)';
+      audioEvt = 'failed'; startError = (e && e.message) || String(e);
+      updateAudioState();
       throw e;
     });
     return starting;
   }
+  var startError = '';
   function initAudioStart() {
     var btn = $('startAudio');
-    if (!WP.voice || !WP.voice.start) btn.querySelector('.sa-sub').textContent = 'Voice engine not loaded';
     btn.addEventListener('click', function () { ensureAudio().catch(function (e) { console.error('audio start failed', e); }); });
+    if (WP.on) WP.on('audio', function (e) {
+      audioEvt = e && e.state ? e.state : null;
+      if (audioEvt === 'running') startError = '';
+      updateAudioState();
+    });
     // Any first click elsewhere is also a user gesture: start audio then (not in ?test=1, so tests stay silent).
     if (!WP.test) {
       document.addEventListener('pointerdown', function first() {
         document.removeEventListener('pointerdown', first, true);
-        if (!audioOn()) ensureAudio().catch(function () { /* the overlay shows the error */ });
+        if (audioState() === 'off') ensureAudio().catch(function () { /* the card shows the error */ });
       }, true);
     }
+    updateAudioState();
   }
+  var AUDIO_UI = {
+    off: ['AUDIO OFF', '', 'Click to start audio', 'Browsers need one click before they can make sound'],
+    running: ['AUDIO ON', 'on', '', ''],
+    suspended: ['PAUSED', 'warn', 'Click to resume audio', 'The browser paused the sound engine'],
+    interrupted: ['INTERRUPTED', 'warn', 'Click to resume audio', 'Another app or the system took the audio device'],
+    closed: ['AUDIO CLOSED', 'err', 'Click to restart audio', 'The sound engine was shut down'],
+    failed: ['AUDIO FAILED', 'err', 'Audio could not start', 'Click to retry']
+  };
   var lastAudio = null;
   function updateAudioState() {
-    var on = audioOn();
-    if (on === lastAudio) return;
-    lastAudio = on;
-    document.body.classList.toggle('audio-on', on);
+    var st = audioState();
+    if (!WP.voice || !WP.voice.start) st = 'off';
+    var key = st + '|' + startError;
+    if (key === lastAudio) return;
+    lastAudio = key;
+    var u = AUDIO_UI[st] || AUDIO_UI.suspended;
+    document.body.classList.toggle('audio-on', st === 'running');
+    document.body.dataset.audio = st;
     var led = $('audioLed');
-    led.classList.toggle('on', on);
-    led.querySelector('span').textContent = on ? 'AUDIO ON' : 'AUDIO OFF';
+    led.classList.toggle('on', u[1] === 'on');
+    led.classList.toggle('warn', u[1] === 'warn');
+    led.classList.toggle('err', u[1] === 'err');
+    led.querySelector('span').textContent = u[0];
+    led.title = 'Audio engine: ' + st;
+    var btn = $('startAudio');
+    btn.querySelector('.sa-text').textContent = u[2] || 'Click to start audio';
+    var sub = u[3];
+    if (!WP.voice || !WP.voice.start) sub = 'Voice engine not loaded';
+    else if (st === 'failed' && startError) sub = startError + ' (click to retry)';
+    btn.querySelector('.sa-sub').textContent = sub;
+    btn.classList.toggle('warn', u[1] === 'warn' || u[1] === 'err');
   }
 
   // ---------------- toast ----------------

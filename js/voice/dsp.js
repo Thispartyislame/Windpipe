@@ -16,18 +16,25 @@
  *   Glottis: LF (Liljencrants-Fant) flow-derivative pulse, shape from tenseness via Fant's Rd
  *   (tenseness 0 -> Rd 2.7 breathy, 1 -> Rd 0.35 pressed), per-period jitter (~0.25%) and shimmer (~3%),
  *   slow pitch drift (a few cents), breath noise modulated by the glottal open phase, aspiration noise (asp).
- *   Tract: 44-segment Kelly-Lochbaum waveguide in volume-velocity waves, glottis reflection +0.75, lips -0.85,
+ *   Tract: 44-segment Kelly-Lochbaum waveguide in volume-velocity waves, glottis reflection +0.75, lips -0.85
+ *   applied to a 9 kHz low-passed copy (the mouth radiates high frequencies instead of reflecting them),
  *   per-segment losses (more in narrow segments), 28-segment nasal branch joined by a 3-port junction at
  *   tract index 18 (between segments 17|18). The tract runs on its own clock Rt = 88 kHz / (tractSize * lipLen),
  *   so formants scale smoothly with tractSize and lip protrusion, independent of the output rate; its output is
  *   low-passed (4th-order Butterworth at 0.45*fs) and resampled to the output rate with a cubic interpolator.
  *   Turbulence noise is injected just downstream of the tightest constriction (scaled by fric, by how narrow
- *   the constriction is, by airflow and the glottal open phase when voiced). A plosive burst fires when a
+ *   the constriction is, by airflow and the glottal open phase when voiced); dental/labial noise enters at the lip
+ *   opening. Its colour follows the place (noiseColour): /s/ band ~7 kHz, /sh/ ~3-4 kHz, back ~2 kHz, front broad. A plosive burst fires when a
  *   closure (diameter < 0.04) opens, scaled by how long it was held (pressure build-up) and by 1 - velum.
  *   A faint low-passed copy of the pharynx flow ("voice bar", throat-wall radiation) is mixed in only while the
  *   mouth is (nearly) closed, so b/d/g and m/n hum during closure. Nasal output is mixed at 0.7.
- *   Output: DC blocker, +4 dB presence peak at 2.5 kHz, volume, small FDN room reverb (room), peak limiter +
- *   soft clipper (never above 1.0). Higher notes get -1.5 dB/octave so loudness stays even across the range.
+ *   Loudness: higher notes get -1.5 dB/octave, then a slow normaliser trims the voiced source (-12..+9 dB) toward a
+ *   common level while an open voiced sound is held, so vowels and notes A2..A5 sit within ~3 dB.
+ *   Output: DC blocker, +4 dB presence peak at 2.5 kHz, volume (a held vowel ~ -15 dBFS RMS at 0.8), small FDN room
+ *   reverb (room, wet level smoothed; cleared when room reaches 0), 48-sample lookahead peak limiter at 0.85 +
+ *   soft clipper above 0.9 (never above 1.0).
+ *   Idle: when silent with nothing due and all tails below -160 dB, the waveguide/filters/reverb are skipped while
+ *   the clocks and RNG keep running, so the output is unchanged.
  *
  * EVENT DETAILS (contract in CLAUDE.md)
  *   seq    segs [{ctrl (partial ok: missing keys keep their target), dur ms, burst?}]; a seg with burst:false
@@ -37,6 +44,8 @@
  *   gain   value 0..1.5 over ms (min 4 ms, smoothstep). accent amount 0..1: +45% at most, 6 ms attack, ~180 ms decay.
  *   vib    on/off eased over 150 ms; vibDepth = peak deviation in cents, vibRate Hz (+-5% slow random wander).
  *   stop   gain to 0 in 15 ms, then (at +20 ms) articulators return to neutral and any seq is dropped.
+ *   cancel {from}: applied on receipt (in event(), not at t): drops every queued event with frame >= from that was
+ *          queued before it. Already-applied events stay applied.
  *   set    tenseness, breath, tractSize (clamped 0.7..1.3), vibRate, vibDepth, glide, volume, room.
  *   meter.f0 is the pitch the glottis is actually producing (0 when silent or unvoiced), not an estimate.
  *
@@ -79,6 +88,14 @@
     var T90 = [75, 75, 28, 55, 22, 22, 26, 60, 16, 16, 22];
     var NK = KEYS.length;
     var K_TX = 0, K_TY = 1, K_LO = 2, K_LR = 3, K_TP = 4, K_TC = 5, K_BC = 6, K_VE = 7, K_VO = 8, K_FR = 9, K_AS = 10;
+    // output staging: OUT_SCALE puts a sung vowel at ~ -15 dBFS RMS at volume 0.8 (peaks ~ -6 dBFS), so the
+    // limiter (threshold LIM_T, lookahead LIM_LA samples) only catches accents / volume 1 peaks and the soft
+    // clipper (knee CLIP_K) only the rare overshoot.
+    var LIP_FC = 9000;   // lip reflection low-pass corner (Hz)
+    var OUT_SCALE = 7.4, LIM_T = 0.85, LIM_LA = 48, CLIP_K = 0.9;
+    // normaliser: steady voiced sound is pulled toward NM_REF * gain * voice (pre-volume RMS) at NM_TAU seconds,
+    // within NM_LO..NM_HI (natural log of the gain).
+    var NM_REF = 0.03, NM_TAU = 0.08, NM_LO = Math.log(Math.pow(10, -12 / 20)), NM_HI = Math.log(Math.pow(10, 9 / 20));
     var SET_KEYS = { tenseness: 1, breath: 1, tractSize: 1, vibRate: 1, vibDepth: 1, glide: 1, volume: 1, room: 1 };
 
     // ---- geometry constants for the ctrl -> diameter map ----
@@ -227,10 +244,12 @@
         aA: new Float64Array(3), aB: new Float64Array(3),   // velum junction areas (left, right, nose) start/end of tick
         nR: new Float64Array(NN), nL: new Float64Array(NN), noR: new Float64Array(NN + 1), noL: new Float64Array(NN + 1),
         nd: new Float64Array(NN), nkA: new Float64Array(NN + 1), nkB: new Float64Array(NN + 1), nfade: new Float64Array(NN),
+        shaped: new Float64Array(NK), kSame: false,
         velumD: 0, rt: RT0, ratio: RT0 / rate, rtSet: 0, tph: 0,
         h0: 0, h1: 0, h2: 0, h3: 0, wb: 0, wb2: 0, wbc: 0.98, wbT: 0, wbG: 0,
         lpc: new Float64Array(10), lpz: new Float64Array(8),     // decimation filter (2 biquads)
-        nzc: new Float64Array(11), nzz: new Float64Array(9),     // noise filters: [0..4] asp band, [5..9] fric high
+        nzc: new Float64Array(15), nzz: new Float64Array(12),    // noise filters: [0..4] asp band, [5..9] fric band, [10..14] fric low-pass
+        nzTi: -1, nzN: 1, lipZ: 0, lipC: 1,                                        // turbulence colour is set for this tract index; its level trim
         // constriction / turbulence / burst
         turbIdx: 30, turbAmp: 0, closed: false, closedMs: 0, closeIdx: 40, burstEnv: 0, burstAmp: 0, burstIdx: 40,
         burstDecay: 0.999,
@@ -243,11 +262,15 @@
         gCur: 0, gFrom: 0, gTo: 0, gPos: 0, gLen: 0, acc: 0, accEnv: 0, accAtt: 0, vol: 0.8,
         voiceA: 1, voiceB: 1,
         // output
-        dcX: 0, dcY: 0, dcR: 0, eqc: new Float64Array(5), eqz: new Float64Array(4), limEnv: 0, limRel: 0, limAtt: 0, outScale: 9.0, nanReset: false,
+        dcX: 0, dcY: 0, dcR: 0, eqc: new Float64Array(5), eqz: new Float64Array(4), outScale: OUT_SCALE, nanReset: false,
+        // loudness normaliser (see ctrlTick): log gain, its per-tick endpoints, measured mean square, hold counter
+        lnG: 0, nmGA: 1, nmGB: 1, nmAcc: 0, nmCnt: 0, nmWrap: false, nmHold: 0, nmOn: 1,
+        // lookahead peak limiter
+        limBuf: new Float64Array(LIM_LA), limW: 0, limPk: 0, limHold: 0, limDec: 0, limG: 1, limAtt: 0, limMin: 1,
         // reverb
         rvPre: null, rvPreN: 0, rvPreW: 0, rvAp1: null, rvAp2: null, rvAp1W: 0, rvAp2W: 0,
         rvD: [], rvN: new Int32Array(4), rvW: new Int32Array(4), rvG: new Float64Array(4), rvLp: new Float64Array(4),
-        rvDamp: 0.3, room: 0.15,
+        rvDamp: 0.3, room: 0.15, roomCur: 0.15, roomK: 0, rvLive: true, rvMax: 1, rvLastMax: 1, idle: false, noIdle: false,   // noIdle: tests compare with the idle path off
         // meters
         scope: new Float32Array(2048), scW: 0, sumSq: 0, sumN: 0
       };
@@ -268,13 +291,16 @@
         var A = Math.pow(10, gdb / 40), w = TWO_PI * f / rate, al = Math.sin(w) / (2 * q), cs = Math.cos(w), a0 = 1 + al / A;
         c[0] = (1 + al * A) / a0; c[1] = -2 * cs / a0; c[2] = (1 - al * A) / a0; c[3] = -2 * cs / a0; c[4] = (1 - al / A) / a0;
       })(st.eqc, Math.min(2500, rate * 0.2), 0.7, 4);
-      st.limAtt = 1 - Math.exp(-1 / (rate * 0.0008));
-      st.limRel = 1 - Math.exp(-1 / (rate * 0.08));
+      st.limAtt = 1 - Math.exp(-5 / LIM_LA);           // gain reaches >99% of a new peak's target within the lookahead
+      st.limDec = Math.exp(-1 / (rate * 0.06));          // release ~60 ms
       st.burstDecay = Math.exp(-1 / (RT0 * 0.006));
-      setRoom(st, st.set.room);
+      st.roomK = 1 - Math.exp(-1 / (rate * 0.02));
+      st.kAccA = 1 - Math.exp(-1 / (rate * 0.006)); st.kAccD = 1 - 1 / (rate * 0.18); st.kVol = 1 - Math.exp(-1 / (rate * 0.02));
+      setRoom(st, st.set.room); st.roomCur = st.room;
       lfSetup(st, st.set.tenseness);
       // initial tract shape
       st.velumD = shape(st.s2, st.d);
+      st.shaped.set(st.s2);
       updateTractRate(st);
       computeK(st, st.kB, st.aB);
       st.kA.set(st.kB); st.aA.set(st.aB);
@@ -300,8 +326,8 @@
         bqLow(st.lpc, 0, fc, 0.5412, rt);
         bqLow(st.lpc, 5, fc, 1.3066, rt);
         bqBand(st.nzc, 0, 1100, 0.6, rt);      // aspiration colour
-        bqBand(st.nzc, 5, 3000, 0.45, rt);     // turbulence colour (~1..8 kHz)
-        st.nzc[10] = Math.exp(-TWO_PI * 7000 / rt);   // + one-pole low-pass
+        st.nzTi = -1;                          // turbulence colour depends on rt too: recompute
+        st.lipC = 1 - Math.exp(-TWO_PI * LIP_FC / rt);
         st.burstDecay = Math.exp(-1 / (rt * 0.005));
         st.wbc = Math.exp(-TWO_PI * 250 / rt);   // wall radiation (voice bar) low-pass
       }
@@ -353,14 +379,27 @@
         s1[i] += cf[i] * (tg[i] - s1[i]);
         s2[i] += cf[i] * (s1[i] - s2[i]);
       }
+      var rt0 = st.rtSet;
       updateTractRate(st);
-      // previous end becomes the new start
-      var t;
-      t = st.kA; st.kA = st.kB; st.kB = t;
-      t = st.aA; st.aA = st.aB; st.aB = t;
-      t = st.nkA; st.nkA = st.nkB; st.nkB = t;
-      st.velumD = shape(s2, st.d);
-      computeK(st, st.kB, st.aB);
+      // Re-shape only when a shape control has moved (by > 1e-6 since the last shape) or the tract clock changed;
+      // a held vowel then costs no shape/reflection work.
+      var moved = rt0 !== st.rtSet, sh = st.shaped;
+      for (i = 0; i <= K_VE && !moved; i++) { var dd = s2[i] - sh[i]; if (dd > 1e-6 || dd < -1e-6) moved = true; }
+      if (moved) {
+        for (i = 0; i <= K_VE; i++) sh[i] = s2[i];
+        // previous end becomes the new start
+        var t;
+        t = st.kA; st.kA = st.kB; st.kB = t;
+        t = st.aA; st.aA = st.aB; st.aB = t;
+        t = st.nkA; st.nkA = st.nkB; st.nkB = t;
+        st.velumD = shape(s2, st.d);
+        computeK(st, st.kB, st.aB);
+        st.kSame = false;
+      } else if (!st.kSame) {
+        // the last move has been interpolated; hold its end values
+        st.kA.set(st.kB); st.aA.set(st.aB); st.nkA.set(st.nkB);
+        st.kSame = true;
+      }
       // tightest constriction (oral region), turbulence and bursts
       var d = st.d, mi = 8, md = 99;
       for (i = 8; i < N; i++) if (d[i] < md) md = d[i];
@@ -368,8 +407,12 @@
       var fr = s2[K_FR];
       var cons = smoothstep(0.004, 0.06, md) * (0.3 + 0.7 * (1 - smoothstep(0.15, 1.0, md)));
       st.turbAmp = fr * cons;
-      st.wbT = 0.15 * (1 - smoothstep(0.02, 0.4, md));   // voice bar only while the mouth is (nearly) closed
+      st.wbT = 0.22 * (1 - smoothstep(0.02, 0.4, md));   // voice bar only while the mouth is (nearly) closed
+      // noise enters just past the constriction; for dental/labial ones (no front cavity to speak of) right at
+      // the lip opening, so the 1-3 narrow segments left do not ring
       st.turbIdx = mi < N - 1 ? mi + 1 : N - 1;
+      if (st.turbIdx >= 40) st.turbIdx = N - 1;
+      if (st.turbIdx !== st.nzTi) noiseColour(st, st.turbIdx);
       var msTick = CT * 1000 / st.rate;
       if (md < 0.04) {
         if (!st.closed) { st.closed = true; st.closedMs = 0; }
@@ -384,7 +427,60 @@
           st.burstIdx = st.closeIdx < N - 1 ? st.closeIdx + 1 : N - 1;
         }
       }
-      st.voiceA = st.voiceB; st.voiceB = s2[K_VO];
+      // A voiced fricative's narrow channel raises the pressure in the mouth, so less air drives the glottis:
+      // voicing drops (up to -2.5 dB) under strong frication, leaving the hiss clear with voicing under it.
+      // Approximants (fric 0) and open sounds are untouched.
+      var bp = 1 - 0.25 * fr * (1 - smoothstep(0.08, 0.25, md));
+      st.voiceA = st.voiceB; st.voiceB = s2[K_VO] * bp;
+      // ---- loudness normaliser ----
+      // The same glottal pulse comes out of the tract at very different levels depending on where its harmonics
+      // fall against the formants (an /i/ at A5 has no harmonic near F1, an /a/ at A4 sits right on it). While a
+      // voiced, open, steady sound is held, a slow loop (NM_TAU) trims the voiced source toward a common level,
+      // bounded to NM_LO..NM_HI. It is frozen through consonants, closures, aspiration, fades to silence and
+      // silence, so it never pumps up noise or tails, and the trim carries over to the next word.
+      // The level is measured over whole glottal periods (no ripple at low notes) and the trim updated once per
+      // period (nmUpdate, called from process()).
+      var steady = st.nmOn && st.gCur > 0.25 && st.gTo > 0.25 && s2[K_VO] > 0.85 && st.turbAmp < 0.02 &&
+        s2[K_AS] < 0.05 && md > 0.3 && st.burstEnv === 0;
+      st.nmHold = steady ? st.nmHold + CT : 0;
+      st.nmGA = st.nmGB; st.nmGB = Math.exp(st.lnG);
+    }
+
+    function nmUpdate(st) {
+      var n = st.nmCnt;
+      if (n <= 0) return;
+      var e = st.nmAcc / n;
+      st.nmAcc = 0; st.nmCnt = 0;
+      if (st.nmHold < 0.015 * st.rate) return;
+      var want = NM_REF * st.gCur * (1 + 0.45 * st.accEnv) * st.s2[K_VO], have = Math.sqrt(e) + 1e-9;
+      var err = Math.log(want / have), eDb = err * 2.885;   // in units of 3 dB
+      // slow (NM_TAU) for small errors so natural movement (vibrato, glides) is not flattened; much faster for
+      // big ones (a new vowel/note far from the last), at most half the error per period (stable at low notes)
+      var k = (n / (st.rate * NM_TAU)) * (1 + eDb * eDb);
+      if (k > 0.5) k = 0.5;
+      st.lnG += k * err;
+      if (st.lnG < NM_LO) st.lnG = NM_LO; else if (st.lnG > NM_HI) st.lnG = NM_HI;
+    }
+
+    // Turbulence colour by place (index where the noise enters, just past the constriction). The jet noise from
+    // a constriction against the teeth is band-limited, centred higher the further forward and narrower the
+    // channel: alveolar /s/ ~6-7 kHz, postalveolar /sh/ ~3 kHz, palatal/velar ~2 kHz, dental/labial broad and
+    // soft. A band-pass then a 2nd-order low-pass keep the waveguide's short front-cavity modes (12-18 kHz)
+    // from being excited, so /s/ is a hiss, not a whistle. The level trim keeps similar loudness across bands.
+    var NZ_AT = [30, 34, 36.5, 39, 41, 43];
+    var NZ_FC = [2000, 3000, 3800, 7000, 5000, 4000];
+    var NZ_Q = [0.9, 0.8, 0.8, 1.0, 0.4, 0.4];
+    var NZ_LP = [4500, 6000, 6500, 7500, 8000, 8000];
+    function noiseColour(st, ti) {
+      var k = 0; while (k < NZ_AT.length - 2 && ti > NZ_AT[k + 1]) k++;
+      var u = (ti - NZ_AT[k]) / (NZ_AT[k + 1] - NZ_AT[k]); u = u < 0 ? 0 : (u > 1 ? 1 : u);
+      var fc = NZ_FC[k] * Math.pow(NZ_FC[k + 1] / NZ_FC[k], u), q = NZ_Q[k] + (NZ_Q[k + 1] - NZ_Q[k]) * u;
+      var lp = NZ_LP[k] * Math.pow(NZ_LP[k + 1] / NZ_LP[k], u), lim = 0.4 * st.rt;
+      if (fc > lim) fc = lim; if (lp > lim) lp = lim;
+      bqBand(st.nzc, 5, fc, q, st.rt);
+      bqLow(st.nzc, 10, lp, 0.707, st.rt);
+      st.nzN = Math.sqrt(6667 * q / fc);
+      st.nzTi = ti;
     }
 
     function segLen(st, seg) {
@@ -450,13 +546,120 @@
       if (!ev || typeof ev.type !== 'string') return;
       var t = +ev.t; if (!(t === t)) t = st.frame;
       var q = st.queue, i = q.length;
+      if (ev.type === 'cancel') {
+        // acts on receipt (not at its own frame): events queued before it with frame >= from are dropped; events
+        // sent after it are untouched. Already-applied events cannot be taken back.
+        var from = +ev.from; if (!(from === from)) from = t;
+        var w = 0;
+        for (var r = 0; r < q.length; r++) if (q[r]._t < from) q[w++] = q[r];
+        q.length = w;
+        st.nextT = w ? q[0]._t : Infinity;
+        return;
+      }
       while (i > 0 && q[i - 1]._t > t) i--;
       ev._t = t;
       q.splice(i, 0, ev);
       st.nextT = q[0]._t;
     }
 
+    // per-sample control state shared by the full and the idle path: pitch glide, drift, vibrato, gain, accent,
+    // volume. Sets st.f0 and st.gCur.
+    function ctlSample(st, rate, set) {
+      // pitch glide (log2 Hz)
+      if (st.pPos < st.pLen) {
+        st.pPos++;
+        var gx = st.pPos / st.pLen;
+        st.pCur = st.pFrom + (st.pTo - st.pFrom) * gx * gx * (3 - 2 * gx);
+      } else st.pCur = st.pTo;
+      // slow natural drift: smoothed random, ~ +-3 cents
+      if (--st.driftCnt <= 0) { st.driftCnt = Math.round(rate * 0.12); st.driftT = rnd(st) * 3; st.vRateT = rnd(st) * 0.05; }
+      st.drift += (st.driftT - st.drift) * 0.0004;
+      st.vRateN += (st.vRateT - st.vRateN) * 0.0002;
+      // vibrato
+      if (st.vPos < st.vLen) {
+        st.vPos++;
+        var vx = st.vPos / st.vLen;
+        st.vEnv = st.vFrom + (st.vibOn - st.vFrom) * vx * vx * (3 - 2 * vx);
+      }
+      st.vPh += set.vibRate * (1 + st.vRateN) / rate; if (st.vPh >= 1) st.vPh -= 1;
+      var cents = st.drift + (st.vEnv > 0 ? set.vibDepth * st.vEnv * Math.sin(TWO_PI * st.vPh) : 0);
+      st.f0 = Math.pow(2, st.pCur + cents / 1200);
+      // loudness
+      if (st.gPos < st.gLen) {
+        st.gPos++;
+        var ggx = st.gPos / st.gLen;
+        st.gCur = st.gFrom + (st.gTo - st.gFrom) * ggx * ggx * (3 - 2 * ggx);
+      } else st.gCur = st.gTo;
+      if (st.accAtt > 0) { st.accEnv += (st.acc - st.accEnv) * st.kAccA; if (st.accEnv >= st.acc * 0.98) st.accAtt = 0; }
+      else st.accEnv *= st.kAccD;
+      st.vol += (set.volume - st.vol) * st.kVol;
+    }
+
+    // ---- idle: silent, no events due, every filter and delay line already decayed to nothing ----
+    // Then the waveguide, nose, output filters and reverb are skipped (their state is zeroed once on entry);
+    // pitch, vibrato, articulators, the glottal clock and the noise generators keep running exactly as in the full
+    // path (same RNG sequence), so the sound after an idle stretch is the same as without it.
+    function canIdle(st, n) {
+      if (st.noIdle || st.gCur !== 0 || st.gTo !== 0 || st.burstEnv !== 0 || st.nextT < st.frame + n || st.nanReset) return false;
+      if (st.idle) return true;
+      var e = 0, i, a = st.R, b = st.L;
+      for (i = 0; i < N; i++) e += a[i] * a[i] + b[i] * b[i];
+      a = st.nR; b = st.nL;
+      for (i = 0; i < NN; i++) e += a[i] * a[i] + b[i] * b[i];
+      if (e > 1e-18) return false;
+      var m = Math.abs(st.h0) + Math.abs(st.h1) + Math.abs(st.h2) + Math.abs(st.h3) + Math.abs(st.dcY) +
+        Math.abs(st.eqz[2]) + Math.abs(st.eqz[3]) + Math.abs(st.wb2) + st.rvLastMax;
+      for (i = 0; i < LIM_LA; i++) m += Math.abs(st.limBuf[i]);
+      if (m > 1e-8) return false;   // -160 dB: far below anything audible or float32-relevant at the output
+      st.R.fill(0); st.L.fill(0); st.oR.fill(0); st.oL.fill(0); st.nR.fill(0); st.nL.fill(0); st.noR.fill(0); st.noL.fill(0);
+      st.lpz.fill(0); st.eqz.fill(0); st.limBuf.fill(0); reverbClear(st);
+      st.h0 = st.h1 = st.h2 = st.h3 = 0; st.dcX = st.dcY = 0; st.lipZ = 0; st.wb = st.wb2 = 0;
+      st.limPk = 0; st.limHold = 0; st.limG = 1;
+      st.idle = true;
+      return true;
+    }
+
+    function idleBlock(st, out, n) {
+      var rate = st.rate, set = st.set, nzc = st.nzc, nzz = st.nzz, tense = set.tenseness;
+      for (var j = 0; j < n; j++) {
+        if (st.tick <= 0) { ctrlTick(st); st.tick = CT; }
+        st.tick--;
+        ctlSample(st, rate, set);
+        st.wbG += (st.wbT - st.wbG) * 0.02;
+        var inc = st.f0 / st.rt;
+        st.tph += st.ratio;
+        while (st.tph >= 1) {
+          st.tph -= 1;
+          st.gph += inc * st.jit;
+          if (st.gph >= 1) {
+            st.gph -= 1; if (st.gph >= 1) st.gph = 0;
+            st.nmWrap = true;
+            lfSetup(st, tense);
+            st.jit = 1 + 0.0025 * rnd(st);
+            st.shim = 1 + 0.03 * rnd(st);
+          }
+          var w1 = rnd(st), w2 = rnd(st);
+          var na = nzc[0] * w1 + nzc[1] * nzz[0] + nzc[2] * nzz[1] - nzc[3] * nzz[2] - nzc[4] * nzz[3];
+          nzz[1] = nzz[0]; nzz[0] = w1; nzz[3] = nzz[2]; nzz[2] = na;
+          var nb = nzc[5] * w2 + nzc[6] * nzz[4] + nzc[7] * nzz[5] - nzc[8] * nzz[6] - nzc[9] * nzz[7];
+          nzz[5] = nzz[4]; nzz[4] = w2; nzz[7] = nzz[6]; nzz[6] = nb;
+          var nf = nzc[10] * nb + nzc[11] * nzz[8] + nzc[12] * nzz[9] - nzc[13] * nzz[10] - nzc[14] * nzz[11];
+          nzz[9] = nzz[8]; nzz[8] = nb; nzz[11] = nzz[10]; nzz[10] = nf;
+        }
+        st.nmCnt++;
+        if (st.nmWrap) { st.nmWrap = false; nmUpdate(st); }
+        st.roomCur += (st.room - st.roomCur) * st.roomK;
+        out[j] = 0;
+        st.scope[st.scW] = 0; st.scW = (st.scW + 1) & 2047;
+        st.sumN++;
+        st.frame++;
+      }
+    }
+
     function process(st, out, n) {
+      st.rvLastMax = st.rvMax; st.rvMax = 0;
+      if (canIdle(st, n)) { idleBlock(st, out, n); return; }
+      st.idle = false;
       var R = st.R, L = st.L, oR = st.oR, oL = st.oL, kA = st.kA, kB = st.kB, fade = st.fade;
       var nR = st.nR, nL = st.nL, noR = st.noR, noL = st.noL, nfade = 0.993;
       var lpc = st.lpc, lpz = st.lpz, nzc = st.nzc, nzz = st.nzz;
@@ -464,9 +667,9 @@
       var j, i;
       if (st.nanReset) {
         R.fill(0); L.fill(0); oR.fill(0); oL.fill(0); nR.fill(0); nL.fill(0); noR.fill(0); noL.fill(0);
-        lpz.fill(0); nzz.fill(0); st.eqz.fill(0); st.h0 = st.h1 = st.h2 = st.h3 = 0; st.dcX = st.dcY = 0; st.limEnv = 0;
-        for (i = 0; i < 4; i++) st.rvD[i].fill(0);
-        st.rvPre.fill(0); st.rvAp1.fill(0); st.rvAp2.fill(0); st.rvLp.fill(0);
+        lpz.fill(0); nzz.fill(0); st.lipZ = 0; st.eqz.fill(0); st.h0 = st.h1 = st.h2 = st.h3 = 0; st.dcX = st.dcY = 0;
+        st.limBuf.fill(0); st.limPk = 0; st.limHold = 0; st.limG = 1; st.nmAcc = 0; st.nmCnt = 0; st.lnG = 0; st.nmGA = st.nmGB = 1;
+        reverbClear(st);
         st.nanReset = false;
       }
       for (j = 0; j < n; j++) {
@@ -483,39 +686,13 @@
         }
         var frac = 1 - st.tick / CT; st.tick--;
         // ---- per-sample controls ----
-        // pitch glide (log2 Hz)
-        if (st.pPos < st.pLen) {
-          st.pPos++;
-          var gx = st.pPos / st.pLen;
-          st.pCur = st.pFrom + (st.pTo - st.pFrom) * gx * gx * (3 - 2 * gx);
-        } else st.pCur = st.pTo;
-        // slow natural drift: smoothed random, ~ +-3 cents
-        if (--st.driftCnt <= 0) { st.driftCnt = Math.round(rate * 0.12); st.driftT = rnd(st) * 3; st.vRateT = rnd(st) * 0.05; }
-        st.drift += (st.driftT - st.drift) * 0.0004;
-        st.vRateN += (st.vRateT - st.vRateN) * 0.0002;
-        // vibrato
-        if (st.vPos < st.vLen) {
-          st.vPos++;
-          var vx = st.vPos / st.vLen;
-          st.vEnv = st.vFrom + (st.vibOn - st.vFrom) * vx * vx * (3 - 2 * vx);
-        }
-        st.vPh += set.vibRate * (1 + st.vRateN) / rate; if (st.vPh >= 1) st.vPh -= 1;
-        var cents = st.drift + (st.vEnv > 0 ? set.vibDepth * st.vEnv * Math.sin(TWO_PI * st.vPh) : 0);
-        var f0 = Math.pow(2, st.pCur + cents / 1200);
-        st.f0 = f0;
+        ctlSample(st, rate, set);
+        var f0 = st.f0;
         // pulse energy is constant, so higher notes would get ~3 dB/octave louder; take back half of that
         var pComp = Math.pow(2, -0.25 * (st.pCur - 7.78136));   // 7.78136 = log2(220)
-        // loudness
-        if (st.gPos < st.gLen) {
-          st.gPos++;
-          var ggx = st.gPos / st.gLen;
-          st.gCur = st.gFrom + (st.gTo - st.gFrom) * ggx * ggx * (3 - 2 * ggx);
-        } else st.gCur = st.gTo;
-        if (st.accAtt > 0) { st.accEnv += (st.acc - st.accEnv) * (1 - Math.exp(-1 / (rate * 0.006))); if (st.accEnv >= st.acc * 0.98) st.accAtt = 0; }
-        else st.accEnv *= 1 - 1 / (rate * 0.18);
         var gain = st.gCur * (1 + 0.45 * st.accEnv);
-        st.vol += (set.volume - st.vol) * (1 - Math.exp(-1 / (rate * 0.02)));
         var voice = st.voiceA + (st.voiceB - st.voiceA) * frac;
+        var nmG = st.nmGA + (st.nmGB - st.nmGA) * frac;
         var s2 = st.s2;
         var aspAmt = s2[K_AS], breath = set.breath, tense = set.tenseness;
         var turbAmp = st.turbAmp * gain, ti = st.turbIdx;
@@ -534,6 +711,7 @@
           st.gph += inc * st.jit;
           if (st.gph >= 1) {
             st.gph -= 1; if (st.gph >= 1) st.gph = 0;
+            st.nmWrap = true;
             lfSetup(st, tense);
             st.jit = 1 + 0.0025 * rnd(st);
             st.shim = 1 + 0.03 * rnd(st);
@@ -550,21 +728,26 @@
           var w1 = rnd(st), w2 = rnd(st);
           var na = nzc[0] * w1 + nzc[1] * nzz[0] + nzc[2] * nzz[1] - nzc[3] * nzz[2] - nzc[4] * nzz[3];
           nzz[1] = nzz[0]; nzz[0] = w1; nzz[3] = nzz[2]; nzz[2] = na;
-          var nf = nzc[5] * w2 + nzc[6] * nzz[4] + nzc[7] * nzz[5] - nzc[8] * nzz[6] - nzc[9] * nzz[7];
-          nzz[5] = nzz[4]; nzz[4] = w2; nzz[7] = nzz[6]; nzz[6] = nf;
-          nf = nzz[8] = nf + nzc[10] * (nzz[8] - nf);
-          var src = gain * (0.075 * pComp * voice * st.shim * st.lfAmp * gv
-            + na * (0.05 * aspAmt + 0.022 * breath * voice * (0.15 + 0.85 * gopen) + 0.004 * (1 - tense) * voice));
+          var nb = nzc[5] * w2 + nzc[6] * nzz[4] + nzc[7] * nzz[5] - nzc[8] * nzz[6] - nzc[9] * nzz[7];
+          nzz[5] = nzz[4]; nzz[4] = w2; nzz[7] = nzz[6]; nzz[6] = nb;
+          var nf = nzc[10] * nb + nzc[11] * nzz[8] + nzc[12] * nzz[9] - nzc[13] * nzz[10] - nzc[14] * nzz[11];
+          nzz[9] = nzz[8]; nzz[8] = nb; nzz[11] = nzz[10]; nzz[10] = nf;
+          nf *= st.nzN;
+          var src = gain * (nmG * (0.075 * pComp * voice * st.shim * st.lfAmp * gv
+            + na * (0.022 * breath * voice * (0.15 + 0.85 * gopen) + 0.004 * (1 - tense) * voice)) + na * 0.05 * aspAmt);
           src += 1e-18;   // keep the waveguide out of denormal range
           // turbulence (+ burst) at the constriction
           var flow = 1 - 0.55 * voice + 0.55 * voice * gopen;
-          var turb = nf * turbAmp * flow * 0.034;
+          var turb = nf * turbAmp * flow * 0.048;
           var burst = 0;
           if (st.burstEnv > 0.0005) { burst = nf * st.burstEnv * st.burstAmp * gain * 0.11; st.burstEnv *= st.burstDecay; }
           else st.burstEnv = 0;
           // junctions
           oR[0] = L[0] * 0.75 + src;
-          oL[N] = R[N - 1] * -0.85;
+          // lip radiation: the mouth reflects low frequencies and lets high ones out, so reflect a low-passed
+          // copy (keeps the formants, damps the short front-cavity modes above ~8 kHz that made fricatives whistle)
+          st.lipZ += st.lipC * (R[N - 1] - st.lipZ);
+          oL[N] = st.lipZ * -0.85;
           for (i = 1; i < N; i++) {
             if (i === VJ) continue;
             var k = kA[i] + (kB[i] - kA[i]) * frac;
@@ -611,14 +794,24 @@
         var eqc = st.eqc, eqz = st.eqz;
         var eq = eqc[0] * dc + eqc[1] * eqz[0] + eqc[2] * eqz[1] - eqc[3] * eqz[2] - eqc[4] * eqz[3];
         eqz[1] = eqz[0]; eqz[0] = dc; eqz[3] = eqz[2]; eqz[2] = eq; dc = eq;
+        st.nmAcc += dc * dc; st.nmCnt++;
+        if (st.nmWrap) { st.nmWrap = false; nmUpdate(st); }
         var o = dc * st.outScale * st.vol;
         o += reverb(st, o);
-        // limiter: fast peak follower, then a soft knee clipper for anything left
-        var ao = o < 0 ? -o : o;
-        st.limEnv += (ao > st.limEnv ? st.limAtt : st.limRel) * (ao - st.limEnv);
-        if (st.limEnv > 0.8) o *= 0.8 / st.limEnv;
+        // lookahead peak limiter: the peak detector sees the sample LIM_LA frames before it is output, holds the
+        // peak for the lookahead and releases over ~60 ms; the gain glides down within the lookahead, so peaks
+        // are already turned down when they leave the delay line. Then a soft knee above CLIP_K, never above 1.
+        var ao = o < 0 ? -o : o, lb = st.limBuf, lw = st.limW;
+        var od = lb[lw]; lb[lw] = o; st.limW = lw + 1 >= LIM_LA ? 0 : lw + 1;
+        if (ao >= st.limPk) { st.limPk = ao; st.limHold = LIM_LA; }
+        else if (st.limHold > 0) st.limHold--;
+        else { st.limPk *= st.limDec; if (st.limPk < ao) st.limPk = ao; }
+        var gT = st.limPk > LIM_T ? LIM_T / st.limPk : 1;
+        st.limG += (gT - st.limG) * (gT < st.limG ? st.limAtt : 0.02);
+        o = od * st.limG;
+        if (st.limG < st.limMin) st.limMin = st.limG;   // lowest limiter gain (tests)
         ao = o < 0 ? -o : o;
-        if (ao > 0.7) { var sc = 0.7 + 0.3 * Math.tanh((ao - 0.7) / 0.3); o = o < 0 ? -sc : sc; }
+        if (ao > CLIP_K) { var sc = CLIP_K + (1 - CLIP_K) * Math.tanh((ao - CLIP_K) / (1 - CLIP_K)); o = o < 0 ? -sc : sc; }
         if (o !== o) { o = 0; st.nanReset = true; }
         out[j] = o;
         st.scope[st.scW] = o; st.scW = (st.scW + 1) & 2047;
@@ -627,9 +820,22 @@
       }
     }
 
+    function reverbClear(st) {
+      for (var i = 0; i < 4; i++) st.rvD[i].fill(0);
+      st.rvPre.fill(0); st.rvAp1.fill(0); st.rvAp2.fill(0); st.rvLp.fill(0);
+    }
+
     function reverb(st, x) {
-      // pre-delay -> two allpass diffusers -> 4-line FDN (Hadamard) with damping
-      if (st.room <= 0.001) return 0;
+      // pre-delay -> two allpass diffusers -> 4-line FDN (Hadamard) with damping.
+      // The wet level follows room over ~20 ms. Once room is 0 and the wet level has faded out, the whole reverb
+      // state is cleared and skipped, so no stale tail can come back when room is raised again.
+      st.roomCur += (st.room - st.roomCur) * st.roomK;
+      if (st.room <= 0.001 && st.roomCur < 1e-4) {
+        if (st.rvLive) { reverbClear(st); st.rvLive = false; }
+        st.roomCur = 0;
+        return 0;
+      }
+      st.rvLive = true;
       var pre = st.rvPre, pw = st.rvPreW;
       var xi = pre[pw]; pre[pw] = x; st.rvPreW = pw + 1 >= st.rvPreN ? 0 : pw + 1;
       var a1 = st.rvAp1, a1w = st.rvAp1W, v = a1[a1w], u = xi + 0.6 * v; a1[a1w] = u; xi = v - 0.6 * u;
@@ -645,7 +851,9 @@
       var h2 = 0.5 * (l0 + l1 - l2 - l3), h3 = 0.5 * (l0 - l1 - l2 + l3);
       D[0][W[0]] = xi + h0; D[1][W[1]] = xi + h1; D[2][W[2]] = xi + h2; D[3][W[3]] = xi + h3;
       for (var i = 0; i < 4; i++) { W[i]++; if (W[i] >= Nn[i]) W[i] = 0; }
-      return st.room * 0.45 * (o0 - o1 + o2 - o3) * 0.5;
+      var ret = st.roomCur * 0.45 * (o0 - o1 + o2 - o3) * 0.5;
+      if (ret > st.rvMax) st.rvMax = ret; else if (-ret > st.rvMax) st.rvMax = -ret;
+      return ret;
     }
 
     function meter(st, m) {

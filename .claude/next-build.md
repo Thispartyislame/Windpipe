@@ -1,6 +1,6 @@
 # Next /build: first playable version
 
-Status: **not started.**
+Status: **done** (branch build/first-playable; see Build history in CLAUDE.md).
 
 ## What the user asked for (their words, lightly tidied)
 

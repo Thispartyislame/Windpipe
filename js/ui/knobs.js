@@ -147,7 +147,7 @@
   var A0 = Math.PI * 0.75, A1 = Math.PI * 2.25; // 270 degree sweep, gap at the bottom
   function drawKnob(ctx, w, h, k) {
     var d = k.def, t = (k.value - d.min) / (d.max - d.min);
-    var cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 3;
+    var cx = w / 2, cy = h / 2, R = Math.min(w, h) / 2 - 5; // the 8 px glow stroke reaches R + 4
     ctx.clearRect(0, 0, w, h);
     // track
     ctx.lineCap = 'round';

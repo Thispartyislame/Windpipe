@@ -36,6 +36,22 @@ module.exports = async function () {
   const hiS = A.bandEnergy(sip.samples, sip.rate, 4000, 11000, 0.07, onsetEnd(sip) - 0.01);
   const hiSh = A.bandEnergy(ship.samples, ship.rate, 4000, 11000, 0.07, onsetEnd(ship) - 0.01);
   ok(hiS > 0.25 && hiS > hiSh * 2, 's vs sh high-band energy ' + hiS.toFixed(2) + ' vs ' + hiSh.toFixed(2));
+  // Sibilant hiss survives rounded/back neighbours (review 1: "sue" .03, "goes" coda .00 before the fix).
+  const fricHi = (w, lo, hi) => {
+    const r = cw.renderWord(WP, w, { hold: 0.3 }), p = r.plan, re = /^(S|Z|SH|ZH)$/;
+    let t = 0.05, s;
+    if (p.onset.length && re.test(p.onset[0].ph)) s = p.onset[0];
+    else {
+      t += p.onset.reduce((a, x) => a + x.dur, 0) / 1000 + 0.3;
+      s = p.coda.find(x => re.test(x.ph));
+      t += p.coda.slice(0, p.coda.indexOf(s)).reduce((a, x) => a + x.dur, 0) / 1000;
+    }
+    return A.bandEnergy(r.samples, r.rate, lo, hi, t, t + s.dur / 1000);
+  };
+  const hiss = {};
+  for (const w of ['sue', 'sun', 'so', 'bus', 'us']) { hiss[w] = fricHi(w, 4000, 11000); ok(hiss[w] > 0.6, w + ' /s/ 4-11 kHz share ' + hiss[w].toFixed(3)); }
+  for (const w of ['zip', 'zoo', 'was', 'goes', 'because']) { hiss[w] = fricHi(w, 4000, 11000); ok(hiss[w] > 0.18, w + ' /z/ 4-11 kHz share ' + hiss[w].toFixed(3)); }
+  for (const w of ['show', 'she', 'shoe']) { const v = fricHi(w, 2000, 7000), m = fricHi(w, 2500, 5000); ok(v > 0.6 && m > 0.45, w + ' /sh/ 2-7 kHz share ' + v.toFixed(3) + ', 2.5-5 kHz ' + m.toFixed(3)); }
   const firstVoiced = r => { const f = A.f0(r.samples, r.rate); return f.findIndex((v, i) => i > 3 && v > 0) * 10; };
   const pat = cw.renderWord(WP, 'pat', { hold: 0.3 }), bat = cw.renderWord(WP, 'bat', { hold: 0.3 });
   ok(firstVoiced(pat) - firstVoiced(bat) >= 30, 'voicing onset pat ' + firstVoiced(pat) + ' ms vs bat ' + firstVoiced(bat) + ' ms');

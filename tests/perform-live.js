@@ -21,10 +21,10 @@ module.exports = async function () {
     await page.keyboard.up('z');
     st = await page.evaluate(() => WP.debug.state());
     check(st.phase === 'release' && !st.zHeld, 'Z up releases: ' + st.phase);
-    // the fade after the coda is queued and must go out on its own (live timer), not wait for the next key
+    // the fade after the coda is sent with Z up (pending until its frame), then the word goes idle
     await page.waitForTimeout(400);
     st = await page.evaluate(() => WP.debug.state());
-    check(st.pending === 0 && st.phase === 'idle', 'release fade sent by the live timer: ' + JSON.stringify(st));
+    check(st.pending === 0 && st.phase === 'idle', 'release fade done: ' + JSON.stringify(st));
     await page.keyboard.press('z'); await page.keyboard.press('z');
     st = await page.evaluate(() => WP.debug.state());
     check(st.index === 3, 'two taps: ' + st.index);
@@ -98,4 +98,47 @@ module.exports = async function () {
     check(!errors.length, 'page errors: ' + errors.join(' | '));
     module.exports.last = { res, vib };
   } finally { await app.close(); }
+
+  // ---- live audio: future events (fade) reach the voice with the key's own message, on time ----
+  const live = await open({ query: '' });
+  try {
+    const p = live.page;
+    await p.mouse.click(5, 5);
+    await p.keyboard.down('KeyZ'); await p.waitForTimeout(200); await p.keyboard.up('KeyZ');
+    await p.waitForFunction(() => WP.voice && WP.voice.started, null, { timeout: 5000 });
+    await p.waitForTimeout(400);
+    await p.evaluate(() => {
+      window.__log = [];
+      const orig = WP.voice.send;
+      WP.voice.send = function (ev) { __log.push({ pn: performance.now(), type: ev.type, value: ev.value, ahead: (ev.t - WP.voice.now()) * 1000 / WP.voice.rate }); return orig.apply(this, arguments); };
+      addEventListener('keyup', e => __log.push({ key: 'up', pn: performance.now() }), true);
+    });
+    const fades = [];
+    for (let i = 0; i < 5; i++) {
+      await p.keyboard.down('KeyZ'); await p.waitForTimeout(120); await p.keyboard.up('KeyZ'); await p.waitForTimeout(350);
+    }
+    const log = await p.evaluate(() => __log);
+    let upAt = null;
+    for (const e of log) {
+      if (e.key === 'up') upAt = e.pn;
+      else if (e.type === 'gain' && e.value === 0 && upAt != null) { fades.push({ afterKeyMs: +(e.pn - upAt).toFixed(2), aheadMs: +e.ahead.toFixed(1) }); upAt = null; }
+    }
+    check(fades.length === 5 && fades.every(f => f.afterKeyMs < 5 && f.aheadMs > 20), 'fades sent with Z up, ahead of their frame: ' + JSON.stringify(fades));
+    const stats = await p.evaluate(() => WP.perform.stats);
+    check(stats.count > 0 && stats.keyToSendMs >= 0 && stats.keyToSendMs < 50, 'latency stats: ' + JSON.stringify(stats));
+    // Z during the preview stops it and plays the next word from where the player was
+    const pv = await p.evaluate(async () => {
+      WP.perform.keyDown('Escape'); WP.perform.keyDown('Home');
+      await WP.preview.play();
+      await new Promise(r => setTimeout(r, 900));
+      const during = WP.perform.current;
+      WP.perform.keyDown('KeyZ');
+      const st = WP.debug.state();
+      WP.perform.keyUp('KeyZ'); WP.perform.keyDown('Escape');
+      return { during, playing: st.preview, current: st.current, index: st.index, phase: st.phase };
+    });
+    check(pv.during >= 1 && !pv.playing && pv.current === 0 && pv.index === 1 && pv.phase === 'hold', 'Z during preview: ' + JSON.stringify(pv));
+    check(!live.errors.length, 'live page errors: ' + live.errors.join(' | '));
+    module.exports.liveFades = fades; module.exports.liveStats = stats;
+  } finally { await live.close(); }
 };

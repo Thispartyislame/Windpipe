@@ -12,6 +12,7 @@
     cv.addEventListener('pointerdown', function (e) {
       var r = cv.getBoundingClientRect();
       var m = piano.hit(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      if (m != null) m = ui.clamp(m, ui.noteMin(), ui.noteMax());
       if (m != null && piano.onPick) { piano.flash = { midi: m, t: performance.now() }; piano.onPick(m); }
       e.preventDefault();
     });
@@ -32,7 +33,8 @@
     });
     lo = Math.floor(lo / 12) * 12; hi = Math.ceil(hi / 12) * 12;
     if (hi - lo < 48) hi = lo + 48;
-    piano.lo = lo; piano.hi = hi;
+    // never show keys outside the singable range (WP.NOTE_MIN..NOTE_MAX), so every key click is a valid note
+    piano.lo = Math.max(lo, ui.noteMin()); piano.hi = Math.min(hi, ui.noteMax());
   };
 
   function whiteCount(lo, hi) { var c = 0; for (var m = lo; m <= hi; m++) if (!ui.isBlack(m)) c++; return c; }

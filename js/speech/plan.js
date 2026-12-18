@@ -13,15 +13,29 @@
   var LEAN = 0.25;            // how far a consonant's own tongue/lip targets lean toward its vowel
   var ASP_MS = 45;            // aspiration after a voiceless stop before a stressed vowel (VOT)
   var ASP_MS_WEAK = 25;       // ... before an unstressed vowel
+  var CODA_SIB = 1.15;        // coda s/z length factor (see tokenSegs)
   var ONSET_VOWEL_MS = [85, 120, 105]; // earlier-syllable vowels by stress 0/1/2
 
-  function parse(ph) {
-    return String(ph || '').toUpperCase().split(/[\s,]+/).filter(Boolean).map(function (t) {
+  // Tokens; unknown symbols are skipped (WP.speech.checkPhonemes reports them). Vowels typed without a stress
+  // digit (user overrides): if some vowels have digits, the undigited ones are unstressed (0); if none do,
+  // the stress pattern is copied from the word's own pronunciation when it has the same number of vowels,
+  // else the first vowel is primary and the rest unstressed (so the first vowel is the held one).
+  function parse(ph, text) {
+    var toks = String(ph || '').toUpperCase().split(/[\s,]+/).filter(Boolean).map(function (t) {
       var m = /^([A-Z]+)([012])?$/.exec(t);
       if (!m || !S.PHONEMES[m[1]]) return null;
       var vowel = S.isVowel(m[1]);
-      return { p: m[1], stress: vowel ? (m[2] == null ? 1 : +m[2]) : -1, vowel: vowel };
+      return { p: m[1], stress: vowel ? (m[2] == null ? null : +m[2]) : -1, vowel: vowel };
     }).filter(Boolean);
+    var vs = toks.filter(function (t) { return t.vowel; });
+    var undig = vs.filter(function (t) { return t.stress === null; });
+    if (!undig.length) return toks;
+    if (undig.length < vs.length) { undig.forEach(function (t) { t.stress = 0; }); return toks; }
+    var ref = text != null && String(text).trim() && S.phonemes ? S.phonemes(text) : '';
+    var rs = ref.split(' ').filter(function (q) { return /[012]$/.test(q); }).map(function (q) { return +q.slice(-1); });
+    var useRef = rs.length === vs.length && rs.indexOf(1) >= 0;
+    vs.forEach(function (t, i) { t.stress = useRef ? rs[i] : i === 0 ? 1 : 0; });
+    return toks;
   }
 
   function shapeOf(vctrl) {
@@ -93,7 +107,11 @@
       out.push(seg(t.p, consFrame(e.ctrl2, v), e.dur * 0.6, false));
       return out;
     }
-    out.push(seg(t.p, consFrame(e.ctrl, v), e.dur, e.burst));
+    // Coda s/z a little longer: the tongue and lips are still leaving the vowel (e.g. the rounded high-back
+    // OW of "goes") during the first part, so a short sibilant spends most of its time in transition
+    // (measured coda /z/ 4-11 kHz share .20 -> ~.27 for goes/because).
+    var cd = !inOnset && /^(S|Z)$/.test(t.p) ? e.dur * CODA_SIB : e.dur;
+    out.push(seg(t.p, consFrame(e.ctrl, v), cd, e.burst));
     // Voiceless stop straight into a vowel (not after s: "spin" is unaspirated): aspiration interval.
     var next = toks[i + 1], prev = toks[i - 1];
     if (/^(P|T|K)$/.test(t.p) && next && next.vowel && !(prev && prev.p === 'S')) {
@@ -105,7 +123,7 @@
 
   S.plan = function (text, phOverride) {
     var ph = phOverride && String(phOverride).trim() ? String(phOverride).trim().toUpperCase() : S.phonemes(text);
-    var toks = parse(ph);
+    var toks = parse(ph, phOverride && String(phOverride).trim() ? text : null);
     if (!toks.length) toks = [{ p: 'AH', stress: 1, vowel: true }];
     var n = pickNucleus(toks), i;
     var onset = [], coda = [];

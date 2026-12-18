@@ -8,7 +8,8 @@
  *   WP.voiceWorklet.NAME      -> processor name 'wp-voice'
  *
  * Messages to the processor (port): {type:'ev', ev} or {type:'evs', list:[ev...]} (voice events, t in context
- * frames), {type:'meterRate', hz}. From the processor: {type:'meter', m:{diam, nose, velum, f0, rms, scope,
+ * frames), {type:'meterRate', hz}, {type:'recycle', diam, nose, scope} (meter buffers handed back by the engine for
+ * reuse, so the audio thread does not allocate three arrays per meter). From the processor: {type:'meter', m:{diam, nose, velum, f0, rms, scope,
  * ctrl, gain, vib, frame}} about 60 times a second, {type:'ready', frame}.
  */
 (function () {
@@ -26,12 +27,17 @@
         this.synced = false;
         this.every = Math.max(1, Math.round(sampleRate / 60 / 128));
         this.count = 0;
+        this.pool = [];   // free {diam, nose, scope, ctrl} meter objects (buffers come back from the engine)
         var self = this;
         this.port.onmessage = function (e) {
           var d = e.data;
           if (!d) return;
           if (d.type === 'ev') dsp.event(self.st, d.ev);
           else if (d.type === 'evs') for (var i = 0; i < d.list.length; i++) dsp.event(self.st, d.list[i]);
+          else if (d.type === 'recycle') {
+            if (self.pool.length < 8 && d.diam && d.diam.length === dsp.N && d.nose && d.nose.length === dsp.NOSE_N && d.scope && d.scope.length === 1024)
+              self.pool.push({ diam: d.diam, nose: d.nose, scope: d.scope, ctrl: {} });
+          }
           else if (d.type === 'meterRate') self.every = Math.max(1, Math.round(sampleRate / Math.max(1, d.hz) / 128));
         };
       }
@@ -45,9 +51,8 @@
         for (var c = 1; c < out.length; c++) out[c].set(ch0);
         if (++this.count >= this.every) {
           this.count = 0;
-          var m = dsp.meter(this.st, {
-            diam: new Float32Array(dsp.N), nose: new Float32Array(dsp.NOSE_N), scope: new Float32Array(1024), ctrl: {}
-          });
+          var m = dsp.meter(this.st, this.pool.length ? this.pool.pop() :
+            { diam: new Float32Array(dsp.N), nose: new Float32Array(dsp.NOSE_N), scope: new Float32Array(1024), ctrl: {} });
           this.port.postMessage({ type: 'meter', m: m }, [m.diam.buffer, m.nose.buffer, m.scope.buffer]);
         }
         return true;

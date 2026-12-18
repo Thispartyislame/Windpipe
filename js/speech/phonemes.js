@@ -79,20 +79,28 @@
   P.M = { type: 'nasal', ctrl: { lipOpen: 0, velum: 1, voice: 1, tipClose: 0, backClose: 0, fric: 0, asp: 0 }, dur: 75 };
   P.N = { type: 'nasal', ctrl: { tipPlace: 0.5, tipClose: 1, velum: 1, voice: 1, backClose: 0, fric: 0, asp: 0 }, dur: 70 };
   P.NG = { type: 'nasal', ctrl: { backClose: 1, velum: 1, voice: 1, tipClose: 0, fric: 0, asp: 0 }, dur: 80 };
-  // ---- fricatives: narrow constriction (just short of closure) + turbulence.
+  // ---- fricatives: narrow constriction (just short of closure) + turbulence. Every fricative sets its own lips:
+  // left free, a rounded neighbour (sue, goes) would narrow and lengthen the front cavity and filter the hiss
+  // away (measured 4-11 kHz share for /s/ in "sue" .03 -> .49 once S keeps spread, open lips). SH/ZH keep
+  // their own (milder) rounding and a raised front tongue body: with lipOpen .35 / round .7 the lips became
+  // the tighter outlet next to OW/UW and "show" had almost no 2-7 kHz hiss (.06 -> .53; she .39 -> .74).
+  // After the noise-colour rework: SH tip .85, round .3, open .6 (peak 2.2 -> 3 kHz, 2.5-5k share .2 -> .85);
+  // S/Z tip .4 plus their own fronted, raised tongue body so a coda s/z does not inherit a back tongue
+  // ("goes" peak 3.7 -> 4.9 kHz); Z fric .6 so it sits ~4-6 dB under the vowel instead of ~1-2. Voiced fricatives: voicing cuts the turbulence flow in the DSP (flow = 1 - .55*voice
+  // outside the open phase), so they trade some voicing for noise: zip /z/ 4-11 kHz share .05 -> ~.3.
   P.F = { type: 'fric', ctrl: { lipOpen: 0.06, lipRound: 0, voice: 0, fric: 0.75, tipClose: 0, backClose: 0, velum: 0, asp: 0 }, dur: 100 };
-  P.V = { type: 'fric', ctrl: { lipOpen: 0.07, lipRound: 0, voice: 0.75, fric: 0.45, tipClose: 0, backClose: 0, velum: 0, asp: 0 }, dur: 70 };
-  P.TH = { type: 'fric', ctrl: { tipPlace: 0, tipClose: 0.9, voice: 0, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 95 };
-  P.DH = { type: 'fric', ctrl: { tipPlace: 0, tipClose: 0.88, voice: 0.8, fric: 0.3, backClose: 0, velum: 0, asp: 0 }, dur: 55 };
-  P.S = { type: 'fric', ctrl: { tipPlace: 0.5, tipClose: 0.92, voice: 0, fric: 0.55, backClose: 0, velum: 0, asp: 0 }, dur: 110 };
-  P.Z = { type: 'fric', ctrl: { tipPlace: 0.5, tipClose: 0.92, voice: 0.7, fric: 0.4, backClose: 0, velum: 0, asp: 0 }, dur: 85 };
-  P.SH = { type: 'fric', ctrl: { tipPlace: 1, tipClose: 0.9, lipRound: 0.7, lipOpen: 0.35, voice: 0, fric: 0.9, backClose: 0, velum: 0, asp: 0 }, dur: 115 };
-  P.ZH = { type: 'fric', ctrl: { tipPlace: 1, tipClose: 0.9, lipRound: 0.7, lipOpen: 0.35, voice: 0.7, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 85 };
+  P.V = { type: 'fric', ctrl: { lipOpen: 0.07, lipRound: 0, voice: 0.55, fric: 0.7, tipClose: 0, backClose: 0, velum: 0, asp: 0 }, dur: 70 };
+  P.TH = { type: 'fric', ctrl: { tipPlace: 0, tipClose: 0.9, lipOpen: 0.8, lipRound: 0.05, voice: 0, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 95 };
+  P.DH = { type: 'fric', ctrl: { tipPlace: 0, tipClose: 0.88, lipOpen: 0.8, lipRound: 0.05, voice: 0.6, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 55 };
+  P.S = { type: 'fric', ctrl: { tipPlace: 0.4, tipClose: 0.92, tongueX: 0.8, tongueY: 0.3, lipOpen: 0.85, lipRound: 0, voice: 0, fric: 0.8, backClose: 0, velum: 0, asp: 0 }, dur: 110 };
+  P.Z = { type: 'fric', ctrl: { tipPlace: 0.4, tipClose: 0.92, tongueX: 0.8, tongueY: 0.3, lipOpen: 0.85, lipRound: 0, voice: 0.45, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 85 };
+  P.SH = { type: 'fric', ctrl: { tipPlace: 0.85, tipClose: 0.9, tongueX: 0.7, tongueY: 0.4, lipRound: 0.3, lipOpen: 0.6, voice: 0, fric: 0.9, backClose: 0, velum: 0, asp: 0 }, dur: 115 };
+  P.ZH = { type: 'fric', ctrl: { tipPlace: 0.85, tipClose: 0.9, tongueX: 0.7, tongueY: 0.4, lipRound: 0.3, lipOpen: 0.6, voice: 0.5, fric: 0.85, backClose: 0, velum: 0, asp: 0 }, dur: 85 };
   // ---- affricates: stop closure (ctrl, burst) then fricative release (ctrl2).
-  P.CH = { type: 'affric', ctrl: { tipPlace: 0.9, tipClose: 1, lipRound: 0.6, voice: 0, fric: 0, backClose: 0, velum: 0, asp: 0 },
-    ctrl2: { tipPlace: 1, tipClose: 0.9, lipRound: 0.7, lipOpen: 0.35, voice: 0, fric: 1, backClose: 0, velum: 0, asp: 0 }, dur: 130, burst: true };
-  P.JH = { type: 'affric', ctrl: { tipPlace: 0.9, tipClose: 1, lipRound: 0.6, voice: 1, fric: 0, backClose: 0, velum: 0, asp: 0 },
-    ctrl2: { tipPlace: 1, tipClose: 0.9, lipRound: 0.7, lipOpen: 0.35, voice: 1, fric: 0.6, backClose: 0, velum: 0, asp: 0 }, dur: 110, burst: true };
+  P.CH = { type: 'affric', ctrl: { tipPlace: 0.9, tipClose: 1, tongueX: 0.7, tongueY: 0.4, lipRound: 0.5, lipOpen: 0.5, voice: 0, fric: 0, backClose: 0, velum: 0, asp: 0 },
+    ctrl2: { tipPlace: 0.85, tipClose: 0.9, tongueX: 0.7, tongueY: 0.4, lipRound: 0.3, lipOpen: 0.6, voice: 0, fric: 1, backClose: 0, velum: 0, asp: 0 }, dur: 130, burst: true };
+  P.JH = { type: 'affric', ctrl: { tipPlace: 0.9, tipClose: 1, tongueX: 0.7, tongueY: 0.4, lipRound: 0.5, lipOpen: 0.5, voice: 1, fric: 0, backClose: 0, velum: 0, asp: 0 },
+    ctrl2: { tipPlace: 0.85, tipClose: 0.9, tongueX: 0.7, tongueY: 0.4, lipRound: 0.3, lipOpen: 0.6, voice: 0.6, fric: 0.8, backClose: 0, velum: 0, asp: 0 }, dur: 110, burst: true };
   // ---- approximants: partial constrictions, voiced.
   P.L = { type: 'approx', ctrl: { tipPlace: 0.45, tipClose: 0.82, tongueX: 0.4, tongueY: 0.45, voice: 1, fric: 0, backClose: 0, velum: 0, asp: 0 }, dur: 65 };
   P.R = { type: 'approx', ctrl: { tipPlace: 1, tipClose: 0.65, tongueX: 0.3, tongueY: 0.5, lipRound: 0.55, lipOpen: 0.4, voice: 1, fric: 0, backClose: 0, velum: 0, asp: 0 }, dur: 70 };

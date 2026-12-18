@@ -1,6 +1,8 @@
 // Windpipe speech: lyrics -> words, word -> ARPAbet phonemes (CMU dictionary, morphology, letter-to-sound).
 // Classic script on the global WP. Exposes WP.speech.lyrics(text), WP.speech.phonemes(word),
-// WP.speech.numberWords(str), WP.speech.letterToSound(word).
+// WP.speech.numberWords(str), WP.speech.letterToSound(word), WP.speech.fold(str) (accents -> plain letters),
+// WP.speech.checkPhonemes(str) -> {ok, bad:[tokens]}, WP.speech.LYRIC_PRON (sung-lyric pronunciations that
+// win over the dictionary: heteronyms, vocables, lyric spellings).
 (function () {
   'use strict';
   var G = typeof window !== 'undefined' ? window : globalThis;
@@ -9,6 +11,39 @@
 
   var VOWELS = { AA: 1, AE: 1, AH: 1, AO: 1, AW: 1, AY: 1, EH: 1, ER: 1, EY: 1, IH: 1, IY: 1, OW: 1, OY: 1, UH: 1, UW: 1 };
   S.isVowel = function (p) { return !!VOWELS[String(p).replace(/[0-9]/g, '')]; };
+
+  // Accented and special letters -> plain ASCII letters (cafe, naive, uber), so they are not deleted.
+  var LIG = { '\u00df': 'ss', '\u00e6': 'ae', '\u00f8': 'o', '\u0153': 'oe', '\u0142': 'l', '\u0111': 'd', '\u00f0': 'd', '\u00fe': 'th', '\u0131': 'i' };
+  S.fold = function (str) {
+    return String(str == null ? '' : str).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+      .replace(/[\u00df\u00e6\u00f8\u0153\u0142\u0111\u00f0\u00fe\u0131]/g, function (c) { return LIG[c]; });
+  };
+
+  // ---------------------------------------------------------------- sung-lyric pronunciations
+  // Consulted before the dictionary (CMU lists heteronyms in no useful order: its first "tears" is T EH1 R Z).
+  // Picks the reading most common in song lyrics. "close" stays CMU's K L OW1 S (adjective: so close, close to
+  // me, hold me close); "closed"/"closing" are verbs in the dictionary already.
+  S.LYRIC_PRON = {
+    // heteronyms
+    tears: 'T IH1 R Z', tear: 'T IH1 R', teary: 'T IH1 R IY0', live: 'L IH1 V', lives: 'L AY1 V Z',
+    wind: 'W IH1 N D', wound: 'W UW1 N D', read: 'R IY1 D', lead: 'L IY1 D', bass: 'B EY1 S', sow: 'S OW1',
+    use: 'Y UW1 Z',
+    // vocables (stretched spellings are reduced to these, see vocable())
+    o: 'OW1', oh: 'OW1', ohh: 'OW1', ooh: 'UW1', oo: 'UW1', ah: 'AA1', ahh: 'AA1', aah: 'AA1', aw: 'AO1',
+    whoa: 'W OW1', woah: 'W OW1', wo: 'W OW1', woo: 'W UW1', whoo: 'W UW1', hoo: 'HH UW1', yeah: 'Y AE1',
+    yea: 'Y EH1', yeh: 'Y EH1', la: 'L AA1', na: 'N AA1', da: 'D AA1', ba: 'B AA1', sha: 'SH AA1', fa: 'F AA1',
+    doo: 'D UW1', du: 'D UW1', dum: 'D AH1 M', hey: 'HH EY1', ay: 'AY1', ayy: 'EY1', eh: 'EH1', uh: 'AH1',
+    uhh: 'AH1', huh: 'HH AH1', ha: 'HH AA1', hah: 'HH AA1', mm: 'M', mmm: 'M', hm: 'HH M', hmm: 'HH M',
+    mhm: 'M HH M', shh: 'SH', sh: 'SH',
+    // lyric spellings and contractions
+    "'n'": 'AH0 N', "'n": 'AH0 N', "n'": 'AH0 N', "'em": 'AH0 M', "o'er": 'OW1 R', "ol'": 'OW1 L',
+    "o'clock": 'AH0 K L AA1 K', whatcha: 'W AH1 CH AH0', watcha: 'W AH1 CH AH0', gotcha: 'G AA1 CH AH0',
+    betcha: 'B EH1 CH AH0', lemme: 'L EH1 M IY0', cuz: 'K AH0 Z', "'cuz": 'K AH0 Z', "'round": 'R AW1 N D',
+    // loanwords whose accents are folded away
+    beyonce: 'B IY0 Y AA1 N S EY2', senorita: 'S EY2 N Y ER0 IY1 T AH0', pinata: 'P IY0 N Y AA1 T AH0',
+    ole: 'OW0 L EY1'
+  };
+  function lyricHas(w) { return Object.prototype.hasOwnProperty.call(S.LYRIC_PRON, w); }
 
   // ---------------------------------------------------------------- numbers -> words
   var ONES = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven',
@@ -46,9 +81,19 @@
     return words.slice(0, -1).concat([o]);
   }
   // '2' -> ['two'], '1999' -> ['nineteen','ninety','nine'], '3.5' -> ['three','point','five'], '2nd' -> ['second']
+  function plural(w) { return /y$/.test(w) ? w.slice(0, -1) + 'ies' : /x$/.test(w) ? w + 'es' : w + 's'; }
+  // '10:30' -> ten thirty, '3:00' -> three o'clock, '7:05' -> seven oh five, '80s'/"'90s"/"50's" -> eighties,
+  // '1960s' -> nineteen sixties.
   S.numberWords = function (str) {
     str = String(str).replace(/,(?=\d{3})/g, '');
-    var m = /^(\d+)(st|nd|rd|th)$/i.exec(str);
+    var m = /^(\d{1,2}):(\d{2})$/.exec(str);
+    if (m) {
+      var mm = +m[2];
+      return intWords(+m[1]).concat(mm === 0 ? ["o'clock"] : mm < 10 ? ['oh', ONES[mm]] : under100(mm));
+    }
+    m = /^'?(\d+)'?s$/i.exec(str);
+    if (m) { var ws = S.numberWords(m[1]); return ws.slice(0, -1).concat([plural(ws[ws.length - 1])]); }
+    m = /^(\d+)(st|nd|rd|th)$/i.exec(str);
     if (m) return ordinal(intWords(+m[1]));
     m = /^(\d*)\.(\d+)$/.exec(str);
     if (m) return (m[1] ? intWords(+m[1]) : ['point']).concat(m[1] ? ['point'] : [], m[2].split('').map(function (d) { return ONES[+d]; }));
@@ -65,6 +110,17 @@
     return intWords(n);
   };
 
+  // Word(s) for a token containing digits: whole-number forms first (numbers, ordinals, decimals, times,
+  // decades), else digit runs and letter runs separately ('2nite' -> two, nite; 'b4' -> b, four).
+  function spokenParts(tok) {
+    tok = String(tok);
+    var whole = tok.replace(/^'+(?!\d)|'+$/g, '');
+    if (/^\d{1,2}:\d{2}$|^'?\d+'?s$|^\d[\d,]*(\.\d+)?$|^\d*\.\d+$|^\d+(st|nd|rd|th)$/i.test(whole)) return S.numberWords(whole);
+    return tok.replace(/[:.,]/g, '').split(/(\d+)/).filter(Boolean).reduce(function (a, s) {
+      return a.concat(/^\d+$/.test(s) ? S.numberWords(s) : [s.replace(/^'+|'+$/g, '')]);
+    }, []).filter(Boolean);
+  }
+
   // ---------------------------------------------------------------- lyrics -> words
   var SYMBOL_WORDS = { '&': 'and', '+': 'plus', '%': 'percent', '@': 'at' };
   // Returns [{text, display, brk}]: text = lowercase word for sound (letters and apostrophes), display =
@@ -72,7 +128,10 @@
   S.lyrics = function (input) {
     var out = [];
     var src = String(input == null ? '' : input).replace(/[\u2018\u2019\u02BC\u0060\u00B4]/g, "'")
-      .replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, ' - ').replace(/\r\n?/g, '\n');
+      .replace(/[\u201C\u201D]/g, '"').replace(/[\u2013\u2014]/g, ' - ').replace(/\r\n?/g, '\n')
+      // Section labels ([Verse 1], [Chorus: Steve]) and repeat marks ((x2), (2x), x3) are not sung.
+      .replace(/\[[^\]\n]*\]/g, ' ').replace(/\(\s*(?:[x\u00d7]\s*\d+|\d+\s*[x\u00d7])\s*\)/gi, ' ')
+      .replace(/(^|[\s\/])(?:[x\u00d7]\d{1,2}|\d{1,2}[x\u00d7])(?=[\s\/]|$)/gi, '$1');
     var pendingLead = '';
     function markBreak() {
       if (out.length) out[out.length - 1].brk = true;
@@ -87,16 +146,16 @@
       if (m[1]) { markBreak(); continue; }
       var tok = m[2];
       // Hyphenated words become separate steps; the hyphen stays on the first part's display.
-      var pieces = tok.split(/(?<=[A-Za-z0-9'])-(?=[A-Za-z0-9])/);
+      var pieces = tok.split(/(?<=[\p{L}\p{N}'])-(?=[\p{L}\p{N}])/u);
       for (var p = 0; p < pieces.length; p++) addToken(pieces[p] + (p < pieces.length - 1 ? '-' : ''));
     }
     function addToken(tok) {
-      var core = /^([^A-Za-z0-9']*)(.*?)([^A-Za-z0-9']*)$/.exec(tok);
+      var core = /^([^\p{L}\p{N}']*)(.*?)([^\p{L}\p{N}']*)$/u.exec(tok);
       var lead = core[1], body = core[2], trail = core[3];
       // Lone symbols that are words.
       if (!body && SYMBOL_WORDS[tok]) { push(SYMBOL_WORDS[tok], tok); return; }
       // Apostrophes only kept when inside the word, or a known leading/trailing form ('cause, goin').
-      var cleaned = body.toLowerCase().replace(/[^a-z0-9']/g, '');
+      var cleaned = S.fold(body).replace(/[^a-z0-9':.,]/g, '').replace(/[.,](?!\d)|(^|[^\d])[.,:]/g, '$1');
       if (!/[a-z0-9]/.test(cleaned)) {
         // Punctuation only: attach to the previous word (or the next one).
         if (out.length) out[out.length - 1].display += tok; else pendingLead += tok;
@@ -104,19 +163,15 @@
       }
       // Numbers (possibly with letters like 2nd, or decimals): spelled out, one step per word.
       if (/\d/.test(cleaned)) {
-        var numTok = body.replace(/[^0-9.,a-z]/gi, '');
-        var parts = /^\d[\d,]*(\.\d+)?$|^\d+(st|nd|rd|th)$/i.test(numTok) ? S.numberWords(numTok)
-          : cleaned.split(/(\d+)/).filter(Boolean).reduce(function (a, s) {
-            return a.concat(/^\d+$/.test(s) ? S.numberWords(s) : [s.replace(/^'+|'+$/g, '')]);
-          }, []).filter(Boolean);
+        var parts = spokenParts(cleaned);
         for (var i = 0; i < parts.length; i++) {
           var disp = parts.length === 1 ? lead + body + trail : (i === 0 ? lead : '') + parts[i] + (i === parts.length - 1 ? trail : '');
           push(parts[i], disp);
         }
         return;
       }
-      var text = cleaned;
-      if (/^'|'$/.test(text) && !(WP.dict && WP.dict.has(text)) && !/in'$/.test(text)) text = text.replace(/^'+|'+$/g, '');
+      var text = cleaned.replace(/[:.,]/g, '');
+      if (/^'|'$/.test(text) && !lyricHas(text) && !(WP.dict && WP.dict.has(text)) && !/in'$/.test(text)) text = text.replace(/^'+|'+$/g, '');
       // A trailing quote/apostrophe used as punctuation (e.g. 'hello') counts as punctuation.
       push(text, lead + body + trail);
     }
@@ -126,7 +181,19 @@
 
   // ---------------------------------------------------------------- word -> phonemes
   var cache = new Map();
-  function look(w) { return WP.dict && WP.dict.lookup ? WP.dict.lookup(w) : null; }
+  function look(w) {
+    if (lyricHas(w)) return S.LYRIC_PRON[w];
+    return WP.dict && WP.dict.lookup ? WP.dict.lookup(w) : null;
+  }
+  // Stretched sung spellings: "ohhh", "oooh", "yeahhh", "heyyy", "sooo", "babyyy". Runs of 3+ letters are cut
+  // to 2, then to 1, and a doubled final h to one, until a lyric/dictionary word matches.
+  function vocable(w) {
+    if (!/(.)\1\1|hh$/.test(w)) return null;
+    var two = w.replace(/(.)\1{2,}/g, '$1$1'), one = w.replace(/(.)\1+/g, '$1');
+    var tries = [two, two.replace(/hh$/, 'h'), one];
+    for (var i = 0; i < tries.length; i++) { var r = look(tries[i]); if (r) return r; }
+    return null;
+  }
   function lastPh(ph) { var a = ph.split(' '); return a[a.length - 1].replace(/[0-9]/g, ''); }
   function addS(ph) {
     var l = lastPh(ph);
@@ -177,13 +244,15 @@
 
   // ARPAbet with stress digits for one word. Dictionary first, then forms of dictionary words, then rules.
   S.phonemes = function (word) {
-    var w = String(word == null ? '' : word).toLowerCase().replace(/[\u2018\u2019]/g, "'").replace(/[^a-z0-9']/g, '');
+    var w = S.fold(String(word == null ? '' : word).replace(/[\u2018\u2019]/g, "'")).replace(/[^a-z0-9':]/g, '');
+    if (!/^\d{1,2}:\d{2}$/.test(w)) w = w.replace(/:/g, '');
     if (cache.has(w)) return cache.get(w);
     var r = null;
     if (/\d/.test(w)) {
-      r = S.numberWords(w.replace(/'/g, '')).map(S.phonemes).join(' ');
+      r = spokenParts(w).map(function (p) { return /\d/.test(p) ? '' : S.phonemes(p); }).filter(Boolean).join(' ');
     } else if (w) {
       r = look(w);
+      if (!r) r = vocable(w);
       var bare = w.replace(/^'+|'+$/g, '');
       if (!r && /in'$/.test(w)) { var g = look(w.slice(0, -1) + 'g'); if (g) r = g.replace(/NG$/, 'N'); }
       if (!r && bare !== w) r = look(bare);
@@ -197,6 +266,16 @@
     r = r || '';
     cache.set(w, r);
     return r;
+  };
+
+  // Validate a user phoneme override: every token must be an ARPAbet symbol, optionally with a stress digit.
+  // -> {ok, bad: [unknown tokens as typed]}. plan() skips bad tokens; the UI can show `bad`.
+  S.checkPhonemes = function (str) {
+    var bad = String(str == null ? '' : str).split(/[\s,]+/).filter(Boolean).filter(function (t) {
+      var m = /^([A-Za-z]+)([012])?$/.exec(t);
+      return !m || !(S.PHONEMES && S.PHONEMES[m[1].toUpperCase()]);
+    });
+    return { ok: bad.length === 0, bad: bad };
   };
 
   // ---------------------------------------------------------------- letter-to-sound rules
@@ -216,10 +295,10 @@
     b: [R('m', 'b', ' ', ''), R('', 'bb', '', 'B'), R('', 'b', '', 'B')],
     c: [R('', 'ch', '', 'CH'), R('', 'ck', '', 'K'), R('', 'cc', 'F', 'K S'), R('', 'cc', '', 'K'),
       R('', 'cia', '', 'SH AH'), R('', 'cio', '', 'SH AH'), R('', 'c', 'F', 'S'), R('', 'c', '', 'K')],
-    d: [R('', 'dge', '', 'JH'), R('', 'dj', '', 'JH'), R('', 'dd', '', 'D'), R('', 'd', '', 'D')],
+    d: [R('', 'dg', 'e', 'JH'), R('', 'dj', '', 'JH'), R('', 'dd', '', 'D'), R('', 'd', '', 'D')],
     e: [R(' C*', 'e', ' ', 'IY'), R('', 'eigh', '', 'EY'), R('', 'ee', '', 'IY'), R('', 'ea', 'r', 'IH'),
       R('', 'ea', '', 'IY'), R('', 'ei', '', 'EY'), R('', 'ey', ' ', 'IY'), R('', 'ey', '', 'EY'),
-      R('', 'ew', '', 'UW'), R('', 'eu', '', 'UW'), R('(ch|sh|s|z|x|ce|ge)', 'es', ' ', 'IH Z'),
+      R('', 'ew', '', 'UW'), R('', 'eu', '', 'UW'), R('(ch|sh|s|z|x|c|g)', 'es', ' ', 'IH Z'),
       R('V.*C', 'es', ' ', 'Z'), R('[td]', 'ed', ' ', 'IH D'), R('V.*[pkfsx]|V.*ch|V.*sh', 'ed', ' ', 'T'),
       R('V.*C', 'ed', ' ', 'D'), R('V.*C', 'e', ' ', ''), R('V.*C', 'e', 'ly ', ''), R('V.*C', 'e', 'ment', ''),
       R('V.*C', 'e', 'ful', ''), R('', 'er', '', 'ER'), R('', 'e', 'Ce ', 'IY'), R('', 'e', '', 'EH')],

@@ -3,7 +3,8 @@
  *
  *   WP.voice.renderOffline(events, seconds, {rate=44100, seed=1, settings, meters=true, scope=false})
  *     -> {samples: Float32Array, rate, meters: [{t, frame, f0, rms, gain, vib, velum, diam, ctrl}]}
- *   events: voice events (contract) with t in sample frames from the start of the render.
+ *   events: voice events (contract) with t in sample frames from the start of the render, in the order they
+ *   were sent (a {type:'cancel', from} drops the earlier-listed events with t >= from, as live).
  *   settings: object of sound settings applied at frame 0 before any event (default: WP.settings if present).
  *   meters are taken every 1/60 s (the same rate the worklet posts them); scope arrays only if opts.scope.
  */
@@ -22,7 +23,9 @@
       var k = SOUND_KEYS[i];
       if (typeof settings[k] === 'number') dsp.event(st, { t: 0, type: 'set', key: k, value: settings[k] });
     }
-    var list = (events || []).slice().sort(function (a, b) { return (a.t || 0) - (b.t || 0); });
+    // Queued in list (= send) order, not sorted: the DSP keeps its queue in frame order itself (stable for equal
+    // frames), and a 'cancel' must only drop events that were sent before it, exactly as in the worklet.
+    var list = events || [];
     for (i = 0; i < list.length; i++) {
       var e = {}; for (var p in list[i]) e[p] = list[i][p];   // copy: the DSP tags queued events
       if (!(e.t >= 0)) e.t = 0;
