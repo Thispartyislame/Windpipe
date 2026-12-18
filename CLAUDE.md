@@ -184,6 +184,8 @@ Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `
 `rate`, `send(ev)` (fills `t` with now + small lookahead if missing), `onMeter(fn)`. Meters ~60/s:
 `{diam: Float32Array(44) tract diameters glottis->lips, nose: Float32Array, velum, f0, rms, scope:
 Float32Array(1024) recent output, ctrl}`; also emitted as `WP.emit('meter', m)`.
+The engine emits `WP.emit('audio', {state})` (`'running'|'suspended'|'interrupted'|'closed'|'failed'`) whenever
+the AudioContext state changes, and tries `resume()` on the next user gesture; the UI shows it.
 Offline `WP.voice.renderOffline(events, seconds, {rate=44100, seed=1})` -> `{samples, rate, meters}` using the
 same `WP.dsp`. Analysis `WP.analyze`: `f0(samples, rate)`, `rms`, `formants` per 10 ms frame, `toWav(samples,
 rate)` -> Uint8Array.
