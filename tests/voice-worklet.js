@@ -66,13 +66,13 @@ module.exports = async function () {
         before, silentRms, newestOk, recycled, midState, states, endState: V.state, started: V.started, rate: V.rate, t0, frame: last.frame,
         count: ms.length, f0: playing.map(m => m.f0), rms: Math.min(...playing.map(m => m.rms)), afterRms: Math.max(...after.map(m => m.rms)),
         diamLen: lastCopy.diamLen, diamIsF32: lastCopy.isF32, noseLen: lastCopy.noseLen, scopeLen: lastCopy.scopeLen,
-        scopePk, hasCtrl: typeof last.ctrl.tongueX === 'number', velum: typeof last.velum, url: WP.voiceWorklet.url().slice(0, 21)
+        scopePk, hasCtrl: typeof last.ctrl.tongueX === 'number', velum: typeof last.velum, url: WP.voiceWorklet.url().slice(0, 21), mode: V.mode
       };
     });
     check(!errors.length, 'page errors: ' + errors.join(' | '));
     check(r.before.started === false && r.before.now === 0, 'before start: started false, now 0');
     check(r.started && (r.rate === 44100 || r.rate === 48000 || r.rate > 8000), 'engine started, rate ' + r.rate);
-    check(r.url === 'data:text/javascript;', 'worklet must load from a data: URL');
+    check(r.url === 'data:text/javascript;' && r.mode === 'worklet-data', 'worklet must load from a data: URL, mode ' + r.mode);
     check(r.silentRms >= 0 && r.silentRms < 1e-4, 'a gain event sent before start must be dropped (rms ' + r.silentRms + ')');
     check(r.count >= 40, 'meters should arrive ~60/s, got ' + r.count + ' in ~1.25 s');
     check(r.rms > 0.02, 'worklet should produce sound, rms ' + r.rms);

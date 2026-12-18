@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <title>Windpipe</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
@@ -74,8 +74,18 @@
 
   <footer id="deck">
     <div id="knobs"></div>
-    <canvas id="pianoCanvas" aria-label="Piano: click to set the selected word's note"></canvas>
+    <div id="pianoWrap"><canvas id="pianoCanvas" aria-label="Piano: click to set the selected word's note"></canvas></div>
   </footer>
+
+  <!-- On-screen performance controls: shown on touch screens or with ?touch=1 (js/ui/touch.js). -->
+  <div id="touchBar" aria-label="Performance controls" hidden>
+    <div class="tb-nav">
+      <button id="tbBack" class="tb-btn tb-small" type="button" data-action="back" title="Step back one word" aria-label="Step back one word"><span class="tb-ico ico-back"></span></button>
+      <button id="tbHome" class="tb-btn tb-small" type="button" data-action="home" title="Back to the first word" aria-label="Back to the first word"><span class="tb-ico ico-home"></span></button>
+    </div>
+    <button id="tbVib" class="tb-btn tb-vib" type="button" data-action="vib" aria-label="Vibrato (hold)"><span class="tb-lbl">VIB</span><span class="tb-sub">hold</span></button>
+    <button id="tbSing" class="tb-btn tb-sing" type="button" data-action="next" aria-label="Sing next word (hold)"><span class="tb-lbl">SING</span><span class="tb-sub" id="tbSingSub">hold to sustain</span></button>
+  </div>
 
   <div id="popover" class="popover" hidden></div>
   <div id="songsMenu" class="menu" role="menu" aria-label="Sample songs" hidden></div>
@@ -141,6 +151,7 @@
 <script src="js/ui/knobs.js"></script>
 <script src="js/ui/piano.js"></script>
 <script src="js/ui/editor.js"></script>
+<script src="js/ui/touch.js"></script>
 <script src="js/ui/shot.js"></script>
 <script src="js/ui/main.js"></script>
 </body>

@@ -33,10 +33,15 @@
       ui.editor.setNote(ui.editor.selected, ui.midiToNote(midi));
     });
     ui.editor.init({ lyrics: $('lyrics'), chips: $('chips'), popover: $('popover'), fill: $('btnFill') });
-    ui.editor.onSelect = function () { pianoKey = null; };
+    ui.editor.onSelect = function () {
+      pianoKey = null;
+      var w = ui.song() && ui.song().words[ui.editor.selected];
+      if (w) ui.piano.reveal(ui.noteToMidi(w.note));
+    };
     initTopbar();
     initOverlays();
     initSamples();
+    if (ui.touch) ui.touch.init(); // before the audio card so it says "Tap" on touch screens
     initAudioStart();
 
     if (WP.on) {
@@ -64,6 +69,8 @@
     ui.editor.render();
     ui.piano.fitSong(s);
     pianoKey = null;
+    var sw = s && s.words && s.words[ui.editor.selected];
+    if (sw) ui.piano.reveal(ui.noteToMidi(sw.note));
     var t = $('songTitle');
     if (document.activeElement !== t) t.value = (s && s.title) || '';
     var tp = $('tempo');
@@ -174,6 +181,7 @@
     closeMenu(false);
     renderKeysTable();
     if (WP.releaseAllKeys) WP.releaseAllKeys(); // a held Z/X must not stay stuck behind the dialog
+    if (ui.touch && ui.touch.releaseAll) ui.touch.releaseAll();
     $(id).hidden = false;
     var b = $(id).querySelector('[data-close]'); if (b) b.focus();
   }
@@ -237,6 +245,7 @@
   function openMenu() {
     var menu = $('songsMenu'), btn = $('btnSongs'), list = samples();
     if (WP.releaseAllKeys) WP.releaseAllKeys();
+    if (ui.touch && ui.touch.releaseAll) ui.touch.releaseAll();
     ui.editor.closePopover();
     menu.innerHTML = '';
     var cur = matchingSample(ui.song());
@@ -347,7 +356,11 @@
     if (starting) return starting;
     var btn = $('startAudio');
     btn.classList.add('busy');
-    starting = Promise.resolve().then(function () { return WP.voice.start(); }).then(function () {
+    // start() is called synchronously, inside the user gesture: iOS Safari only lets an AudioContext made or
+    // resumed within the gesture itself make sound (a later microtask can be too late).
+    var p;
+    try { p = Promise.resolve(WP.voice.start()); } catch (e) { p = Promise.reject(e); }
+    starting = p.then(function () {
       starting = null; btn.classList.remove('busy'); updateAudioState();
     }, function (e) {
       starting = null; btn.classList.remove('busy');
@@ -357,7 +370,16 @@
     });
     return starting;
   }
+  ui.ensureAudio = ensureAudio;
   var startError = '';
+  // error text for a failed start: ours, or one the engine kept (when the start came from elsewhere)
+  function failText() {
+    if (startError) return startError;
+    var V = WP.voice, e = V && (V.error || V.lastError);
+    if (e) return (e && e.message) || String(e);
+    var se = V && V.startErrors;
+    return se && se.length ? se.map(function (x) { return x.mode + ': ' + x.error; }).join('; ') : '';
+  }
   function initAudioStart() {
     var btn = $('startAudio');
     btn.addEventListener('click', function () { ensureAudio().catch(function (e) { console.error('audio start failed', e); }); });
@@ -387,7 +409,8 @@
   function updateAudioState() {
     var st = audioState();
     if (!WP.voice || !WP.voice.start) st = 'off';
-    var key = st + '|' + startError;
+    var err = st === 'failed' ? failText() : '';
+    var key = st + '|' + err;
     if (key === lastAudio) return;
     lastAudio = key;
     var u = AUDIO_UI[st] || AUDIO_UI.suspended;
@@ -400,10 +423,12 @@
     led.querySelector('span').textContent = u[0];
     led.title = 'Audio engine: ' + st;
     var btn = $('startAudio');
-    btn.querySelector('.sa-text').textContent = u[2] || 'Click to start audio';
-    var sub = u[3];
+    var tap = ui.touch && ui.touch.enabled;
+    var txt = u[2] || 'Click to start audio', sub = u[3];
+    if (tap) { txt = txt.replace(/^Click/, 'Tap'); sub = sub.replace(/one click/, 'one tap').replace(/^Click/, 'Tap'); }
+    btn.querySelector('.sa-text').textContent = txt;
     if (!WP.voice || !WP.voice.start) sub = 'Voice engine not loaded';
-    else if (st === 'failed' && startError) sub = startError + ' (click to retry)';
+    else if (st === 'failed' && err) sub = err + (tap ? ' (tap to retry)' : ' (click to retry)');
     btn.querySelector('.sa-sub').textContent = sub;
     btn.classList.toggle('warn', u[1] === 'warn' || u[1] === 'err');
   }
@@ -438,6 +463,7 @@
   ui.frame = function (now) {
     var t0 = performance.now();
     updateAudioState();
+    if (ui.touch && ui.touch.update) ui.touch.update(audioState());
     var m = testMeter || (liveMeter && audioOn() ? liveMeter : null) || (demo ? demoMeter(now) : null);
     // performance position
     var P = WP.perform, ws = (ui.song() && ui.song().words) || [];

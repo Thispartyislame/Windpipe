@@ -9,19 +9,46 @@
   piano.init = function (cv, onPick) {
     piano.canvas = cv;
     piano.onPick = onPick;
-    cv.addEventListener('pointerdown', function (e) {
+    function pick(x, y) {
       var r = cv.getBoundingClientRect();
-      var m = piano.hit(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
+      var m = piano.hit(x - r.left, y - r.top, r.width, r.height);
       if (m != null) m = ui.clamp(m, ui.noteMin(), ui.noteMax());
       if (m != null && piano.onPick) { piano.flash = { midi: m, t: performance.now() }; piano.onPick(m); }
+    }
+    // Mouse/pen: pick on press. Touch: pick only on a tap (released quickly without moving), so scrolling
+    // the strip or the page with a finger never retunes the selected word.
+    var tap = null;
+    piano.TAP_SLOP = 8; piano.TAP_MS = 600;
+    cv.addEventListener('pointerdown', function (e) {
+      if (e.pointerType === 'touch') { tap = { id: e.pointerId, x: e.clientX, y: e.clientY, t: performance.now() }; return; }
+      pick(e.clientX, e.clientY);
       e.preventDefault();
     });
+    cv.addEventListener('pointerup', function (e) {
+      if (!tap || tap.id !== e.pointerId) return;
+      var ok = Math.abs(e.clientX - tap.x) <= piano.TAP_SLOP && Math.abs(e.clientY - tap.y) <= piano.TAP_SLOP &&
+        performance.now() - tap.t <= piano.TAP_MS;
+      tap = null;
+      if (ok) pick(e.clientX, e.clientY);
+    });
+    cv.addEventListener('pointercancel', function () { tap = null; }); // the browser took it for a scroll
     cv.addEventListener('pointermove', function (e) {
+      if (tap && tap.id === e.pointerId && (Math.abs(e.clientX - tap.x) > piano.TAP_SLOP || Math.abs(e.clientY - tap.y) > piano.TAP_SLOP)) tap = null;
       var r = cv.getBoundingClientRect();
       var m = piano.hit(e.clientX - r.left, e.clientY - r.top, r.width, r.height);
       if (m !== piano.hover) { piano.hover = m; cv.title = m != null ? ui.midiToNote(m) : ''; }
     });
     cv.addEventListener('pointerleave', function () { piano.hover = null; });
+  };
+
+  // When the strip is wider than its box (phone layout: it scrolls sideways), bring a key into view.
+  piano.reveal = function (midi) {
+    var cv = piano.canvas, wrap = cv && cv.parentNode;
+    if (midi == null || !wrap || wrap.scrollWidth <= wrap.clientWidth + 1) return;
+    var r = cv.getBoundingClientRect(), k = piano.keyRect(midi, r.width, r.height);
+    if (!k) return;
+    var x = k.x + k.w / 2, sl = wrap.scrollLeft, w = wrap.clientWidth;
+    if (x < sl + 30 || x > sl + w - 30) wrap.scrollLeft = Math.max(0, x - w / 2);
   };
 
   // Fit the range to the song: whole octaves C..C, at least 4 octaves, always covering every note.

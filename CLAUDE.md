@@ -196,7 +196,10 @@ Float32Array(1024) recent output, ctrl}`; also emitted as `WP.emit('meter', m)`.
 Engine start tries, in order: AudioWorklet from a `data:` URL, then from a Blob URL, then a
 **ScriptProcessorNode fallback** that runs the same `WP.dsp` on the main thread (for viewers whose CSP blocks
 worklet modules, e.g. the Claude app's file preview). `WP.voice.mode` = 'worklet-data'|'worklet-blob'|'script'.
-Same events, meters and `now()` in every mode.
+Same events, meters and `now()` in every mode. Also `WP.voice.out` (unity gain tap), `startErrors`, `resume()`,
+`start({modes, bufferSize, seed})`; script mode uses 1024-frame buffers (grows to 2048 if late) after a short
+DSP warm-up. On iOS `start()` resumes synchronously inside the gesture and sets `navigator.audioSession.type`
+= 'playback'. Below 900 px wide the UI switches to a stacked phone layout with the touch bar at the bottom.
 The engine emits `WP.emit('audio', {state})` (`'running'|'suspended'|'interrupted'|'closed'|'failed'`) whenever
 the AudioContext state changes, and tries `resume()` on the next user gesture; the UI shows it.
 `WP.voice.state` = last audio state ('idle' before start). The engine hands meter buffers back to the worklet
@@ -246,7 +249,7 @@ and stop, vibrato adds the set depth, Z/X timings land where scripted. Every vis
 screenshot check. Also export a few WAVs to a temp folder so a person can listen.
 
 ## UI notes (dev-ui)
-Script order inside `js/ui/`: util, head, scope, knobs, piano, editor, shot, main. `?demo=1` animates the head
+Script order inside `js/ui/`: util, head, scope, knobs, piano, editor, touch, shot, main. `?demo=1` animates the head
 without audio; `WP.ui.setMeter(m)` injects a meter for tests; `WP.ui.stats` frame cost; `WP.ui.head.DIAM_SCALE`
 10 mm per diameter unit. Double-click a chip / Shift+Enter / popover "Start here" = start from that word.
 Layout fits down to 1280x560. Touch: on touch screens (or `?touch=1`) big on-screen **SING** (hold = Z) and
@@ -264,6 +267,10 @@ current song is not an unedited sample.
   tail, hot gain staging, 16 dB vowel level jumps, harsh /s/, late fades, preview/key mixing, Enter focus
   trap, laptop layout. Known weak: /l/ /r/ rough, AO F2 high, UW hand-set, fallback rules ~17% phoneme error,
   formant estimator unreliable at A4+.
+- **Samples + phone (main).** Daisy Bell and the 2001-style winding-down Daisy, Songs menu; audio fallback chain
+  (data: -> blob: -> ScriptProcessor) so it sings inside strict viewers like the Claude app preview; touch
+  SING/VIB/Back/Home and a phone layout. Not yet verified on a real iPhone. Possible: worklet warm-up for the
+  first note.
 
 ## Roadmap
 - Possible: per-word `set` (e.g. tenseness drifting down) and an in-note pitch sag, for a smoother 2001-style
