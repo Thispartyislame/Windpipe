@@ -12,7 +12,7 @@ You are an independent reviewer for Windpipe (a singing vocal-tract synthesizer:
 
 ## Check
 
-Render sustained vowels, glides, consonant-vowel pairs and fast Z retriggers offline and measure: pitch accuracy (cents) after glides, formants for /a/ /i/ /u/ /e/ /o/, noise in fricatives sits in the right band, plosive bursts present, no NaN/Inf, no clicks (largest sample-to-sample jump vs the signal), no denormal slowdowns, limiter never clips. Same seed + same script = identical samples. CPU per render quantum (report numbers). Worklet loads from file:// via Blob URL; behaviour when audio starts, stops, the tab is hidden and resumed. Export WAVs and listen-check by spectrogram where you can.
+Render sustained vowels, glides, consonant-vowel pairs and fast Z retriggers offline and measure: pitch accuracy (cents) after glides, formants for /a/ /i/ /u/ /e/ /o/, noise in fricatives sits in the right band, plosive bursts present, no NaN/Inf, no clicks (largest sample-to-sample jump vs the signal), no denormal slowdowns, limiter never clips. Same seed + same script = identical samples. CPU per render quantum (report numbers). Worklet loads from file:// via a data: URL; behaviour when audio starts, stops, the tab is hidden and resumed. Export WAVs and listen-check by spectrogram where you can.
 
 ## Ground rules (all reviewers)
 

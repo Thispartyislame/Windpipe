@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Windpipe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<div id="app">
+
+  <header id="topbar">
+    <div class="brand"><span class="logo-mark"></span>WIND<b>PIPE</b></div>
+    <input id="songTitle" class="field title-field" type="text" spellcheck="false" aria-label="Song title" placeholder="Untitled">
+    <div class="transport">
+      <button id="btnPlay" class="btn btn-play" title="Preview: sing the whole song by itself"><span class="ico-play"></span><span class="lbl">Play</span></button>
+      <label class="mini">Tempo <input id="tempo" class="field num" type="number" min="40" max="240" step="1" aria-label="Tempo in BPM"></label>
+      <label class="mini check"><input id="loop" type="checkbox"> Loop</label>
+    </div>
+    <div class="keyhints" id="keyHints"></div>
+    <div class="top-right">
+      <span id="audioLed" class="led" title="Audio engine"><i></i><span>AUDIO OFF</span></span>
+      <button id="btnExport" class="btn" title="Save the song as a .json file">Export</button>
+      <button id="btnImport" class="btn" title="Load a song from a .json file">Import</button>
+      <input id="importFile" type="file" accept=".json,application/json" hidden>
+      <button id="btnKeys" class="btn" title="Rebind performance keys">Keys</button>
+      <button id="btnHelp" class="btn btn-round" title="Help (?)">?</button>
+    </div>
+  </header>
+
+  <main id="stage">
+    <section id="headPanel" class="panel">
+      <canvas id="headCanvas" aria-label="Vocal tract cross-section"></canvas>
+      <div id="hud">
+        <div class="hud-now"><span class="hud-tag">NOW</span><span id="hudNow">&nbsp;</span></div>
+        <div class="hud-next"><span class="hud-tag">NEXT</span><span id="hudNext">&nbsp;</span></div>
+        <div class="hud-pos" id="hudPos"></div>
+      </div>
+      <div class="panel-label">TRACT · SAGITTAL</div>
+      <button id="startAudio" class="start-audio" type="button">
+        <span class="sa-ring"></span>
+        <span class="sa-text">Click to start audio</span>
+        <span class="sa-sub">Browsers need one click before they can make sound</span>
+      </button>
+    </section>
+    <aside id="side">
+      <div id="readout" class="panel">
+        <div class="ro-note"><span id="roNote">--</span><span id="roCents" class="ro-cents"></span></div>
+        <div class="ro-meta">
+          <div class="ro-bar"><i id="roBar"></i></div>
+          <div class="ro-line"><span id="roHz">-- Hz</span><span id="roTarget"></span></div>
+        </div>
+      </div>
+      <div class="panel scope-wrap"><canvas id="scopeCanvas" aria-label="Oscilloscope"></canvas><div class="panel-label">SCOPE</div></div>
+      <div class="panel spec-wrap"><canvas id="specCanvas" aria-label="Spectrum"></canvas><div class="panel-label">SPECTRUM</div></div>
+    </aside>
+  </main>
+
+  <section id="editor" class="panel">
+    <div class="lyrics-col">
+      <div class="col-head">LYRICS <span class="hint">line break or / = phrase</span></div>
+      <textarea id="lyrics" class="field" spellcheck="false" aria-label="Lyrics"></textarea>
+    </div>
+    <div class="chips-col">
+      <div class="col-head">
+        WORDS <span class="hint">type a note, click the piano, or ↑/↓ (Shift = octave) on the selected word</span>
+        <span class="spacer"></span>
+        <button id="btnFill" class="btn btn-small" title="Set every following word to the selected word's note">Fill →</button>
+      </div>
+      <div id="chips" role="list"></div>
+    </div>
+  </section>
+
+  <footer id="deck">
+    <div id="knobs"></div>
+    <canvas id="pianoCanvas" aria-label="Piano: click to set the selected word's note"></canvas>
+  </footer>
+
+  <div id="popover" class="popover" hidden></div>
+  <div id="knobTip" class="knob-tip" hidden></div>
+
+  <div id="helpOverlay" class="overlay" hidden>
+    <div class="dialog">
+      <h2>Windpipe</h2>
+      <p>Type lyrics, give each word a note, then sing through them with the keyboard.</p>
+      <table class="keys-table" id="helpKeys"></table>
+      <h3>Editing</h3>
+      <ul>
+        <li>Click a word to select it. <b>↑/↓</b> = semitone, <b>Shift+↑/↓</b> = octave, <b>←/→</b> = previous/next word.</li>
+        <li>Type a note in a word's note box (<b>C4</b>, <b>F#3</b>, <b>Bb2</b>) or click the piano strip.</li>
+        <li><b>Fill →</b> copies the selected note to every following word. <b>⋯</b> opens per-word options.</li>
+        <li>Phonemes are editable (ARPAbet, e.g. <b>HH AH0 L OW1</b>); clear the box to go back to automatic.</li>
+        <li><b>Enter</b> or <b>Esc</b> leaves a text box. Keys typed in text boxes never trigger singing.</li>
+      </ul>
+      <h3>Knobs</h3>
+      <ul><li>Drag up/down (Shift = fine), mouse wheel, double-click to reset, arrow keys when focused.</li></ul>
+      <button class="btn close-btn" data-close>Close</button>
+    </div>
+  </div>
+
+  <div id="keysOverlay" class="overlay" hidden>
+    <div class="dialog">
+      <h2>Performance keys</h2>
+      <p>Click a key button, then press the key you want.</p>
+      <table class="keys-table" id="keysTable"></table>
+      <div class="row"><button class="btn" id="keysReset">Defaults</button><span class="spacer"></span><button class="btn close-btn" data-close>Done</button></div>
+    </div>
+  </div>
+</div>
+
+<!-- Load order is a contract (CLAUDE.md "Files and load order"). -->
+<script src="js/core.js"></script>
+<script src="js/gen/dict.js"></script>
+<script src="js/speech/text.js"></script>
+<script src="js/speech/phonemes.js"></script>
+<script src="js/speech/plan.js"></script>
+<script src="js/voice/dsp.js"></script>
+<script src="js/voice/analyze.js"></script>
+<script src="js/voice/worklet.js"></script>
+<script src="js/voice/engine.js"></script>
+<script src="js/voice/offline.js"></script>
+<script src="js/perform/song.js"></script>
+<script src="js/perform/performer.js"></script>
+<script src="js/perform/preview.js"></script>
+<script src="js/perform/storage.js"></script>
+<script src="js/perform/debug.js"></script>
+<script src="js/ui/util.js"></script>
+<script src="js/ui/head.js"></script>
+<script src="js/ui/scope.js"></script>
+<script src="js/ui/knobs.js"></script>
+<script src="js/ui/piano.js"></script>
+<script src="js/ui/editor.js"></script>
+<script src="js/ui/shot.js"></script>
+<script src="js/ui/main.js"></script>
+</body>
+</html>

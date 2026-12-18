@@ -91,7 +91,7 @@ index.html            layout + script tags in load order
 css/app.css
 js/core.js            WP namespace, seeded RNG, settings, key input + rebinding, WP.debug hooks, ?test=1
 js/voice/             dsp.js (glottis, tract, nose, noise, limiter; pure functions), worklet.js (builds the
-                      worklet source string -> Blob URL), engine.js (AudioContext, sends events, meters),
+                      worklet source string -> data: URL), engine.js (AudioContext, sends events, meters),
                       offline.js (renders a song + key script to samples for tests and Export WAV)
 js/speech/            text -> words -> phonemes (dict + fallback), phoneme table -> articulator targets,
                       syllable split, word plan (onset/nucleus/coda with timings)

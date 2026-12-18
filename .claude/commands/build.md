@@ -9,7 +9,7 @@ You are the orchestrator. The user wants: $ARGUMENTS
 Coordinate the specialists; do not do their work yourself except small glue fixes.
 
 1. **Plan.** Read CLAUDE.md. Work out what the request needs in each area and who owns it:
-   - dev-voice: DSP (glottis, tract, nose, noise, bursts, limiter), worklet + Blob-URL loader, audio engine, offline renderer, WAV export
+   - dev-voice: DSP (glottis, tract, nose, noise, bursts, limiter), worklet + data:-URL loader, audio engine, offline renderer, WAV export
    - dev-speech: dictionary + packer, letter-to-sound, phoneme table and articulator targets, syllables, word plans
    - dev-perform: core (WP namespace, RNG, settings, keys, debug hooks), song model, Z/X performer, preview, save/load/export/import
    - dev-ui: head cross-section, scope, spectrum, pitch readout, knobs, piano strip, word editor, layout, index.html, CSS
