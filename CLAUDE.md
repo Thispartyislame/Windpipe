@@ -47,7 +47,8 @@ Dark studio-plugin look, original design (do not copy any existing plugin's UI):
 - Plain classic scripts, global namespace `WP`, **no modules, no bundler, no framework, no CDN**.
   `index.html` must run by double-clicking it (`file://`).
 - Audio is **Web Audio with an AudioWorklet**. Chrome will not `addModule()` a worklet from a `file://`
-  path, so the worklet source is built as a string and loaded from a **Blob URL**. The DSP lives in plain
+  path, and a Blob URL fails too on a `file://` page (origin `null`), so the worklet source is built as a
+  string and loaded from a **`data:text/javascript` URL** (tested: works from file:// in Chromium). The DSP lives in plain
   functions (`WP.dsp.*`) written once and used both inside the worklet and in the offline renderer for
   tests, so what the tests measure is exactly what you hear.
 - Never `fetch()` anything at runtime. Data files (the pronunciation dictionary) are generated into
@@ -120,8 +121,88 @@ measurements and look at screenshots, run the matching reviewers for bigger chan
 they are agreed; change a contract only through the orchestrator.
 
 ## Contracts
-(Filled in by the first build: articulator control set and ranges, phoneme table shape, word plan shape,
-voice event messages to the worklet, song JSON format, settings keys, debug hook return shapes.)
+Agreed before the first build. Change only through the orchestrator.
+
+### Files and load order (index.html, owned by dev-ui)
+`js/core.js`, `js/gen/dict.js`, `js/speech/text.js`, `js/speech/phonemes.js`, `js/speech/plan.js`,
+`js/voice/dsp.js`, `js/voice/analyze.js`, `js/voice/worklet.js`, `js/voice/engine.js`, `js/voice/offline.js`,
+`js/perform/song.js`, `js/perform/performer.js`, `js/perform/preview.js`, `js/perform/storage.js`,
+`js/perform/debug.js`, then `js/ui/*.js` with `js/ui/main.js` last (it boots the app). A builder may add more
+files inside its own folder; tell the orchestrator so index.html gets them.
+
+### Core (dev-perform, `js/core.js`)
+`WP` global. `WP.rand()` -> [0,1), `WP.seed(n)`; `WP.makeRng(seed)` -> independent rng function (the DSP uses
+its own). Event bus `WP.on(name, fn)`, `WP.off`, `WP.emit(name, data)`. Events: `song` (song changed),
+`word` ({index, word} current word changed), `settings` (settings object), `perform` ({type:'start'|'end'|
+'stop'|'vib', index}), `meter` (meter object from the voice). `WP.settings` object (below), `WP.setSetting(k,v)`
+emits `settings`. `WP.test` true when `?test=1`. Notes: `WP.noteToHz('A4')` = 440, `WP.noteToMidi`,
+`WP.midiToNote` (sharps, e.g. `C#4`), accepts `Bb2`, `F#3`.
+
+### Settings keys (defaults)
+`tenseness` 0..1 (0.6), `breath` 0..1 (0.15), `tractSize` 0.8..1.2 (1.0), `vibRate` Hz 3..8 (5.5),
+`vibDepth` cents 0..100 (35), `glide` ms 0..300 (60), `volume` 0..1 (0.8), `room` 0..1 (0.15),
+`tempo` bpm 40..240 (90), `loop` bool (false), `keys` {next:'KeyZ', vib:'KeyX', back:'Backspace',
+home:'Home', stop:'Escape'} (KeyboardEvent.code values).
+
+### Articulator control frame (`ctrl`), all numbers 0..1
+`tongueX` tongue body position (0 back/pharynx .. 1 front/palate), `tongueY` tongue body openness
+(0 high/close .. 1 low/open), `lipOpen` (0 closed .. 1 wide), `lipRound` (0 spread .. 1 rounded/protruded),
+`tipPlace` (0 dental .. 0.5 alveolar .. 1 postalveolar), `tipClose` (0 tip down .. 1 full closure),
+`backClose` (0 .. 1 velar closure), `velum` (0 shut .. 1 open/nasal), `voice` (voicing amount),
+`fric` (turbulence strength at the tightest constriction), `asp` (aspiration at the glottis, for h).
+Neutral schwa: tongueX .5, tongueY .5, lipOpen .6, lipRound .2, tipPlace .5, tipClose 0, backClose 0,
+velum 0, voice 1, fric 0, asp 0. `WP.speech.NEUTRAL` holds it.
+
+### Phoneme table (dev-speech, `WP.speech.PHONEMES`)
+`PHONEMES['AA'] = {type:'vowel'|'diph'|'stop'|'fric'|'affric'|'nasal'|'approx'|'h', ctrl:{partial ctrl},
+ctrl2:{partial, diphthong end / affricate release}, dur: ms, burst: bool}`. ARPAbet without stress digits.
+
+### Word plan (dev-speech, `WP.speech.plan(text, phOverride)`)
+`WP.speech.lyrics(text)` -> `[{text, display, brk}]` (brk = phrase break after this word).
+`WP.speech.phonemes(word)` -> `'HH AH0 L OW1'` (dict or fallback). `WP.speech.plan(text, ph?)` ->
+`{text, ph, onset:[seg], nucleus:{seg, seg2|null}, coda:[seg]}` with `seg = {ph, ctrl: full ctrl frame,
+dur: ms, burst: bool}`. Earlier syllables of a multi-syllable word are included at the front of `onset`.
+
+### Voice (dev-voice)
+DSP: `WP.dspFactory` is ONE self-contained function (no outside references) that returns
+`{create(rate, seed), event(state, ev), process(state, out, n)}`; `out` is a Float32Array filled with n mono
+samples. `WP.dsp = WP.dspFactory()`. The worklet source is `'(' + WP.dspFactory + ')()'` plus a processor
+class, loaded as a data: URL. Events (same objects live and offline; `t` = absolute sample frame, the DSP
+applies each at its exact frame):
+- `{t, type:'seq', segs:[{ctrl, dur}]}` move through control targets in order (each reached over a smoothing
+  time and held for `dur` ms); the last seg holds until the next seq.
+- `{t, type:'pitch', hz, glide}` glide (ms) to a new pitch.
+- `{t, type:'gain', value, ms}` loudness target 0..1 over ms (0 = silent; voicing/noise all scale with it).
+- `{t, type:'accent', amount}` short loudness boost at the onset.
+- `{t, type:'vib', on}` vibrato on/off (eased ~150 ms); rate/depth from settings.
+- `{t, type:'set', key, value}` any setting from the list above that affects sound.
+- `{t, type:'stop'}` fast fade (~15 ms) to silence, articulators to neutral.
+Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `now()` -> current frame,
+`rate`, `send(ev)` (fills `t` with now + small lookahead if missing), `onMeter(fn)`. Meters ~60/s:
+`{diam: Float32Array(44) tract diameters glottis->lips, nose: Float32Array, velum, f0, rms, scope:
+Float32Array(1024) recent output, ctrl}`; also emitted as `WP.emit('meter', m)`.
+Offline `WP.voice.renderOffline(events, seconds, {rate=44100, seed=1})` -> `{samples, rate, meters}` using the
+same `WP.dsp`. Analysis `WP.analyze`: `f0(samples, rate)`, `rms`, `formants` per 10 ms frame, `toWav(samples,
+rate)` -> Uint8Array.
+
+### Performer (dev-perform, `WP.perform`)
+`setSong(song)`, `song`, `index` (next word to sing), `keyDown(code, frame?)`, `keyUp(code, frame?)`, `state()`.
+It turns keys into voice events through a sink (`WP.voice.send` live, an array offline). `WP.preview.play()/
+stop()`. Storage `WP.storage.save/load/exportJson/importJson`.
+
+### Song JSON
+`{version:1, title, tempo, settings:{...overrides}, words:[{text, ph:null|'HH AH0 L OW1', note:'A3',
+glide:null|ms, len:1 (beats, preview), vib:false, accent:false, brk:false}]}`.
+
+### Debug (dev-perform, `js/perform/debug.js`)
+`WP.debug.seed(n)`, `key(code, down)`, `render(song, script)` where script = `[{t: seconds, key: code,
+down: bool}]` -> `{samples, rate, f0[], rms[], formants[], frameMs:10, events}`, `state()`, `shot()` (async,
+data URL of the whole UI, made by dev-ui as `WP.ui.shot()`).
+
+### Tests
+Each builder writes its own test files: `tests/voice-*.js`, `tests/speech-*.js`, `tests/perform-*.js`,
+`tests/ui-*.js`. `tests/lib.js` and `run-all.js` belong to the orchestrator. Set `CHROME_PATH` to use a
+preinstalled Chromium if Playwright's own download is unavailable.
 
 ## Testing
 `npm install` once, then `node tests/run-all.js`. All must pass before committing. Sound is checked by

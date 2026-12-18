@@ -5,6 +5,7 @@ const ROOT = path.resolve(__dirname, '..');
 
 async function open(opts = {}) {
   const browser = await chromium.launch({
+    executablePath: process.env.CHROME_PATH || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--autoplay-policy=no-user-gesture-required']
   });
   const page = await browser.newPage({ viewport: opts.viewport || { width: 1280, height: 800 }, deviceScaleFactor: 1 });
