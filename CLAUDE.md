@@ -212,7 +212,10 @@ stop()`. Storage `WP.storage.save/load/exportJson/importJson`.
 
 ### Sample songs (dev-perform `js/perform/samples.js`; menu by dev-ui)
 `WP.song.SAMPLES` = `[{id, title, credit, make()}]` where `make()` returns a fresh, validated song object.
-`WP.song.sample(id)` -> fresh song or null. The starter song is also listed (id `starter`). Loading a sample
+`WP.song.sample(id)` -> fresh song or null. Samples: `starter`, `daisy-bell` (51 syllable steps, A major,
+3/4), `daisy-2001` (same, plain deep voice, slows and sinks from line 4: the 2001 shutdown style). Each sample
+carries a full voice-settings preset so loading one resets the previous sample's voice. Hyphenated syllables
+("Dai-sy") are separate steps; `lyricsOf` joins them back without a space. The starter song is also listed (id `starter`). Loading a sample
 replaces the current song (the UI asks first if the current song has unsaved edits since load, or simply
 relies on autosave + Export; dev-ui decides) and applies the sample's settings.
 
@@ -242,7 +245,8 @@ screenshot check. Also export a few WAVs to a temp folder so a person can listen
 Script order inside `js/ui/`: util, head, scope, knobs, piano, editor, shot, main. `?demo=1` animates the head
 without audio; `WP.ui.setMeter(m)` injects a meter for tests; `WP.ui.stats` frame cost; `WP.ui.head.DIAM_SCALE`
 10 mm per diameter unit. Double-click a chip / Shift+Enter / popover "Start here" = start from that word.
-Layout fits down to 1280x560.
+Layout fits down to 1280x560. Songs menu (top bar): `ui.loadSample(id)`; asks before replacing only when the
+current song is not an unedited sample.
 
 ## Build history
 - **First playable (build/first-playable).** Voice: LF glottis, 44-segment waveguide + nose, place-dependent
@@ -257,6 +261,8 @@ Layout fits down to 1280x560.
   formant estimator unreliable at A4+.
 
 ## Roadmap
+- Possible: per-word `set` (e.g. tenseness drifting down) and an in-note pitch sag, for a smoother 2001-style
+  wind-down (needs a Song JSON + voice contract change).
 1. NEXT: listen tests with Steve and tune by ear (consonant clarity, /l/ /r/, voice presets).
 2. Per-syllable notes (melisma: hold one syllable across several notes with a third key), timing record and
    playback of a performance, Export WAV of a performance.

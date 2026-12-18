@@ -36,6 +36,7 @@
     ui.editor.onSelect = function () { pianoKey = null; };
     initTopbar();
     initOverlays();
+    initSamples();
     initAudioStart();
 
     if (WP.on) {
@@ -132,7 +133,7 @@
 
   // ---------------- overlays: help, keys ----------------
   function initOverlays() {
-    ['helpOverlay', 'keysOverlay'].forEach(function (id) {
+    ['helpOverlay', 'keysOverlay', 'sampleOverlay'].forEach(function (id) {
       var o = $(id);
       o.addEventListener('pointerdown', function (e) { if (e.target === o) closeOverlay(id); });
       o.querySelectorAll('[data-close]').forEach(function (b) { b.addEventListener('click', function () { closeOverlay(id); }); });
@@ -140,6 +141,13 @@
     $('keysReset').addEventListener('click', function () { if (WP.setSetting) WP.setSetting('keys', WP.DEFAULT_KEYS || ui.DEFAULT_KEYS); });
     // Runs before core's key handler (window, capture): Esc closes dialogs, ? opens help.
     window.addEventListener('keydown', function (e) {
+      if (menuOpen() && !openOverlayId()) {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); closeMenu(true); return; }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); e.stopImmediatePropagation(); menuMove(e.key === 'ArrowDown' ? 1 : -1); return; }
+        // the menu is a small dialog too: performance keys must not sing behind it
+        if (isPerfKey(e.code) && !(WP.capturing && WP.capturing())) { e.preventDefault(); e.stopPropagation(); }
+        return;
+      }
       var open = openOverlayId();
       if (open && e.key === 'Escape' && !(WP.capturing && WP.capturing())) {
         e.preventDefault(); e.stopImmediatePropagation(); closeOverlay(open); return;
@@ -159,8 +167,11 @@
     for (var a in k) if (k[a] === code) return true;
     return false;
   }
-  function openOverlayId() { return !$('helpOverlay').hidden ? 'helpOverlay' : !$('keysOverlay').hidden ? 'keysOverlay' : null; }
+  function openOverlayId() {
+    return !$('helpOverlay').hidden ? 'helpOverlay' : !$('keysOverlay').hidden ? 'keysOverlay' : !$('sampleOverlay').hidden ? 'sampleOverlay' : null;
+  }
   function openOverlay(id) {
+    closeMenu(false);
     renderKeysTable();
     if (WP.releaseAllKeys) WP.releaseAllKeys(); // a held Z/X must not stay stuck behind the dialog
     $(id).hidden = false;
@@ -192,6 +203,121 @@
       td1.appendChild(b); td2.textContent = a[1];
       tr.appendChild(td1); tr.appendChild(td2); t.appendChild(tr);
     });
+  }
+
+  // ---------------- sample songs (WP.song.SAMPLES from js/perform/samples.js) ----------------
+  // "Songs" opens a small menu; choosing a sample replaces the current song. When the current song is not
+  // an untouched sample (i.e. it has the player's own words/notes), a small dialog asks first and offers
+  // Export. Loading applies the sample's settings, stops preview/sound and starts again at word 0.
+  function samples() {
+    var S = WP.song && WP.song.SAMPLES;
+    return Array.isArray(S) && typeof WP.song.sample === 'function' ? S : [];
+  }
+  ui.samples = samples;
+  function songSig(s) {
+    if (!s || !s.words) return '';
+    return JSON.stringify([s.title || '', s.words.map(function (w) {
+      return [w.text, w.ph || null, w.note, w.glide == null ? null : w.glide, w.len == null ? 1 : w.len, !!w.vib, !!w.accent, !!w.brk];
+    })]);
+  }
+  // id of the sample the current song is an unedited copy of, or null
+  var sigCache = {};
+  function matchingSample(song) {
+    var sig = songSig(song); if (!sig) return null;
+    var list = samples();
+    for (var i = 0; i < list.length; i++) {
+      var id = list[i].id;
+      if (sigCache[id] === undefined) { try { sigCache[id] = songSig(WP.song.sample(id)); } catch (e) { sigCache[id] = ''; } }
+      if (sigCache[id] === sig) return id;
+    }
+    return null;
+  }
+  ui.matchingSample = function () { return matchingSample(ui.song()); };
+  function menuOpen() { return !$('songsMenu').hidden; }
+  function openMenu() {
+    var menu = $('songsMenu'), btn = $('btnSongs'), list = samples();
+    if (WP.releaseAllKeys) WP.releaseAllKeys();
+    ui.editor.closePopover();
+    menu.innerHTML = '';
+    var cur = matchingSample(ui.song());
+    if (!list.length) menu.appendChild(ui.el('div', 'menu-empty', 'No sample songs found'));
+    list.forEach(function (smp) {
+      var b = ui.el('button', 'menu-item' + (smp.id === cur ? ' current' : ''));
+      b.type = 'button'; b.setAttribute('role', 'menuitem'); b.dataset.id = smp.id;
+      b.appendChild(ui.el('span', 'mi-title', smp.title || smp.id));
+      if (smp.credit) b.appendChild(ui.el('span', 'mi-credit', smp.credit));
+      b.addEventListener('click', function () { chooseSample(smp.id); });
+      menu.appendChild(b);
+    });
+    menu.hidden = false;
+    btn.setAttribute('aria-expanded', 'true'); btn.classList.add('active');
+    var r = btn.getBoundingClientRect(), mw = menu.offsetWidth;
+    menu.style.left = Math.max(8, Math.min(window.innerWidth - mw - 8, r.right - mw)) + 'px';
+    menu.style.top = (r.bottom + 6) + 'px';
+    var first = menu.querySelector('.menu-item'); if (first) first.focus();
+  }
+  function closeMenu(refocus) {
+    var menu = $('songsMenu'); if (menu.hidden) return;
+    menu.hidden = true;
+    var btn = $('btnSongs'); btn.setAttribute('aria-expanded', 'false'); btn.classList.remove('active');
+    if (refocus) btn.focus();
+  }
+  function menuMove(d) {
+    var items = [].slice.call($('songsMenu').querySelectorAll('.menu-item')); if (!items.length) return;
+    var i = items.indexOf(document.activeElement);
+    items[(i + d + items.length) % items.length].focus();
+  }
+  ui.openSongsMenu = openMenu; ui.closeSongsMenu = function () { closeMenu(false); };
+  var pendingSample = null;
+  function chooseSample(id) {
+    closeMenu(false);
+    var smp = samples().filter(function (x) { return x.id === id; })[0];
+    if (!smp) return;
+    var cur = ui.song();
+    // nothing of the player's own to lose: an empty song or an unedited sample
+    if (!cur || !cur.words || !cur.words.length || matchingSample(cur)) { loadSample(id); return; }
+    pendingSample = id;
+    $('sampleTitle').textContent = 'Load “' + (smp.title || id) + '”?';
+    $('sampleMsg').textContent = 'This replaces the current song “' + ((cur.title || 'Untitled')) + '” (' +
+      cur.words.length + ' words) in the editor. To keep it, Export it to a .json file first.';
+    openOverlay('sampleOverlay');
+    $('sampleLoad').focus();
+  }
+  function loadSample(id) {
+    var song = null;
+    try { song = WP.song.sample(id); } catch (e) { console.error('sample', e); }
+    if (!song) { toast('Could not load that sample'); return false; }
+    if (WP.preview && WP.preview.playing && WP.preview.playing()) WP.preview.stop();
+    var P = WP.perform;
+    var st = P && P.state ? P.state() : null;
+    if (st && st.phase && st.phase !== 'idle' && P.keyDown) P.keyDown('stop');
+    var ly = $('lyrics'); if (document.activeElement === ly) ly.blur(); // flushes any pending lyric edit first
+    ui.editor.closePopover();
+    ui.editor.selected = 0;
+    ui._song = song;
+    if (P && P.setSong) { P.setSong(song, { applySettings: true }); if (P.setIndex) P.setIndex(0); }
+    else if (WP.emit) WP.emit('song', song);
+    $('chips').scrollTop = 0;
+    toast('Loaded “' + (song.title || id) + '” · ' + song.words.length + ' words');
+    return true;
+  }
+  ui.loadSample = loadSample;
+  function initSamples() {
+    var btn = $('btnSongs');
+    btn.addEventListener('click', function () { if (menuOpen()) closeMenu(false); else openMenu(); });
+    document.addEventListener('pointerdown', function (e) {
+      if (menuOpen() && !$('songsMenu').contains(e.target) && !btn.contains(e.target)) closeMenu(false);
+    }, true);
+    window.addEventListener('resize', function () { closeMenu(false); });
+    $('sampleLoad').addEventListener('click', function () {
+      var id = pendingSample; pendingSample = null;
+      closeOverlay('sampleOverlay');
+      if (id) loadSample(id);
+    });
+    $('sampleExport').addEventListener('click', function () {
+      if (WP.storage && WP.storage.exportJson) WP.storage.exportJson(ui.song());
+    });
+    if (!samples().length) btn.title = 'Sample songs (none loaded)';
   }
 
   // ---------------- audio start / state ----------------

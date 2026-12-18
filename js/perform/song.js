@@ -85,7 +85,8 @@
   function lyricsOf(song) {
     var s = '';
     (song && song.words || []).forEach(function (w, i, a) {
-      s += w.text + (i === a.length - 1 ? '' : w.brk ? '\n' : ' ');
+      // A syllable ending in '-' ("Dai-") joins the next one with no space, so the box reads "Dai-sy".
+      s += w.text + (i === a.length - 1 ? '' : w.brk ? '\n' : /-$/.test(w.text) ? '' : ' ');
     });
     return s;
   }

@@ -20,6 +20,7 @@
     <div class="keyhints" id="keyHints"></div>
     <div class="top-right">
       <span id="audioLed" class="led" title="Audio engine"><i></i><span>AUDIO OFF</span></span>
+      <button id="btnSongs" class="btn btn-menu" title="Load a sample song" aria-haspopup="menu" aria-expanded="false" aria-controls="songsMenu">Songs <span class="caret"></span></button>
       <button id="btnExport" class="btn" title="Save the song as a .json file">Export</button>
       <button id="btnImport" class="btn" title="Load a song from a .json file">Import</button>
       <input id="importFile" type="file" accept=".json,application/json" hidden>
@@ -77,6 +78,7 @@
   </footer>
 
   <div id="popover" class="popover" hidden></div>
+  <div id="songsMenu" class="menu" role="menu" aria-label="Sample songs" hidden></div>
   <div id="knobTip" class="knob-tip" hidden></div>
 
   <div id="helpOverlay" class="overlay" hidden>
@@ -106,6 +108,14 @@
       <div class="row"><button class="btn" id="keysReset">Defaults</button><span class="spacer"></span><button class="btn close-btn" data-close>Done</button></div>
     </div>
   </div>
+
+  <div id="sampleOverlay" class="overlay" hidden>
+    <div class="dialog dialog-small" role="alertdialog" aria-labelledby="sampleTitle">
+      <h2 id="sampleTitle">Load sample?</h2>
+      <p id="sampleMsg"></p>
+      <div class="row"><button class="btn" id="sampleExport">Export current first</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn btn-accent" id="sampleLoad">Load</button></div>
+    </div>
+  </div>
 </div>
 
 <!-- Load order is a contract (CLAUDE.md "Files and load order"). -->
@@ -120,6 +130,7 @@
 <script src="js/voice/engine.js"></script>
 <script src="js/voice/offline.js"></script>
 <script src="js/perform/song.js"></script>
+<script src="js/perform/samples.js"></script>
 <script src="js/perform/performer.js"></script>
 <script src="js/perform/preview.js"></script>
 <script src="js/perform/storage.js"></script>
