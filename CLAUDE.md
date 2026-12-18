@@ -193,6 +193,10 @@ Engine `WP.voice`: `start()` -> Promise (call from a user gesture), `started`, `
 `rate`, `send(ev)` (fills `t` with now + small lookahead if missing), `onMeter(fn)`. Meters ~60/s:
 `{diam: Float32Array(44) tract diameters glottis->lips, nose: Float32Array, velum, f0, rms, scope:
 Float32Array(1024) recent output, ctrl}`; also emitted as `WP.emit('meter', m)`.
+Engine start tries, in order: AudioWorklet from a `data:` URL, then from a Blob URL, then a
+**ScriptProcessorNode fallback** that runs the same `WP.dsp` on the main thread (for viewers whose CSP blocks
+worklet modules, e.g. the Claude app's file preview). `WP.voice.mode` = 'worklet-data'|'worklet-blob'|'script'.
+Same events, meters and `now()` in every mode.
 The engine emits `WP.emit('audio', {state})` (`'running'|'suspended'|'interrupted'|'closed'|'failed'`) whenever
 the AudioContext state changes, and tries `resume()` on the next user gesture; the UI shows it.
 `WP.voice.state` = last audio state ('idle' before start). The engine hands meter buffers back to the worklet
@@ -245,7 +249,8 @@ screenshot check. Also export a few WAVs to a temp folder so a person can listen
 Script order inside `js/ui/`: util, head, scope, knobs, piano, editor, shot, main. `?demo=1` animates the head
 without audio; `WP.ui.setMeter(m)` injects a meter for tests; `WP.ui.stats` frame cost; `WP.ui.head.DIAM_SCALE`
 10 mm per diameter unit. Double-click a chip / Shift+Enter / popover "Start here" = start from that word.
-Layout fits down to 1280x560. Songs menu (top bar): `ui.loadSample(id)`; asks before replacing only when the
+Layout fits down to 1280x560. Touch: on touch screens (or `?touch=1`) big on-screen **SING** (hold = Z) and
+**VIB** (hold = X) buttons, plus back/home, drive `WP.perform` like the keys. Songs menu (top bar): `ui.loadSample(id)`; asks before replacing only when the
 current song is not an unedited sample.
 
 ## Build history
